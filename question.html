@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
   <title>NVMSO - Question Bank & Parameters Manager</title>
-  <link rel="stylesheet" href="central.css?v=33">
+  <link rel="stylesheet" href="central.css?v=34">
   <style>
     @media print {
       body {
@@ -55,9 +55,12 @@
     </div>
   </div>
 
-  <!-- 1. ADD QUESTION FORM -->
+  <!-- 1. ADD / EDIT QUESTION FORM -->
   <div class="control-box" style="border: 1px solid #c084fc; background: rgba(15, 23, 42, 0.85); padding: 20px; border-radius: 12px; margin-bottom: 20px;">
-    <h3 style="color:#c084fc; margin-top:0; margin-bottom: 15px;">✍️ Add New Exam Question Element</h3>
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom: 15px;">
+      <h3 id="question-form-title" style="color:#c084fc; margin:0;">✍️ Add New Exam Question Element</h3>
+      <button id="cancel-edit-btn" type="button" onclick="cancelEditQuestion()" style="display:none; background:#334155; color:#fff; border:1px solid #64748b; padding:5px 10px; border-radius:6px; font-size:12px; cursor:pointer;">✖ Cancel Edit</button>
+    </div>
 
     <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap:15px; margin-bottom: 15px;">
       <div>
@@ -261,6 +264,6 @@
 <!-- ACTUAL PRINT SHEET CONTAINER -->
 <div id="printable-paper-sheet" style="display:none;"></div>
 
-<script src="question.js?v=33"></script>
+<script src="question.js?v=34"></script>
 </body>
 </html>
