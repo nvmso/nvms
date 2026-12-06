@@ -1809,7 +1809,9 @@ def organizer_get_query_messages():
 
 @app.route("/api/questions", methods=["GET"])
 def get_all_questions():
-    if not (_require_admin() or _require_organizer()):
+    is_admin = bool(_require_admin())
+    is_org = bool(_require_organizer())
+    if not (is_admin or is_org):
         return jsonify({"status": "unauthorized", "message": "🔒 Admin or organizer session required!"}), 401
     try:
         _ensure_db()
@@ -1817,8 +1819,9 @@ def get_all_questions():
         for doc in db.collection("questions").stream():
             qd = doc.to_dict() or {}
             qd["id"] = doc.id
-            qd.pop("correctOption", None)
-            qd.pop("answer", None)
+            if not is_admin:
+                qd.pop("correctOption", None)
+                qd.pop("answer", None)
             questions.append(qd)
         return jsonify({"status": "success", "questions": questions}), 200
     except Exception as e:
@@ -1837,7 +1840,7 @@ def admin_add_question():
         opt_b = str(data.get("optionB") or "").strip()
         opt_c = str(data.get("optionC") or "").strip()
         opt_d = str(data.get("optionD") or "").strip()
-        correct_opt = str(data.get("correctOption") or "A").strip().upper()
+        correct_opt = str(data.get("correctOption") or "").strip().upper()
         pos_marking = max(0.25, min(10.0, float(data.get("positiveMarking") or 1)))
         neg_marking = max(0.0, min(5.0, float(data.get("negativeMarking") or 0)))
 
@@ -1870,6 +1873,58 @@ def admin_add_question():
         doc_ref = db.collection("questions").document()
         doc_ref.set(q_payload)
         return jsonify({"status": "success", "id": doc_ref.id, "message": "Question added"}), 200
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+@app.route("/api/admin/update_question", methods=["POST"])
+def admin_update_question():
+    if not _require_admin():
+        return jsonify({"status": "unauthorized", "message": "🔒 Admin token required!"}), 401
+    try:
+        _ensure_db()
+        data = _json_body()
+        q_id = str(data.get("id") or data.get("questionId") or "").strip()
+        if not q_id:
+            return jsonify({"status": "error", "message": "Missing question ID"}), 400
+
+        q_text = str(data.get("question") or data.get("questionText") or "").strip()
+        opt_a = str(data.get("optionA") or "").strip()
+        opt_b = str(data.get("optionB") or "").strip()
+        opt_c = str(data.get("optionC") or "").strip()
+        opt_d = str(data.get("optionD") or "").strip()
+        correct_opt = str(data.get("correctOption") or "").strip().upper()
+        pos_marking = max(0.25, min(10.0, float(data.get("positiveMarking") or 1)))
+        neg_marking = max(0.0, min(5.0, float(data.get("negativeMarking") or 0)))
+
+        if not q_text or not opt_a or not opt_b or not opt_c or not opt_d:
+            return jsonify({"status": "error", "message": "Question text and all 4 options are required"}), 400
+        if correct_opt not in ("A", "B", "C", "D"):
+            return jsonify({"status": "error", "message": "Correct option must be A, B, C, or D"}), 400
+
+        cls_val = str(data.get("classGroup") or data.get("classRange") or data.get("targetClass") or "6").strip()
+        sub_val = str(data.get("subject") or "").strip()
+        stream_val = str(data.get("stream") or "").strip()
+
+        db.collection("questions").document(q_id).set({
+            "question": q_text,
+            "questionText": q_text,
+            "optionA": opt_a,
+            "optionB": opt_b,
+            "optionC": opt_c,
+            "optionD": opt_d,
+            "correctOption": correct_opt,
+            "positiveMarking": pos_marking,
+            "negativeMarking": neg_marking,
+            "classGroup": cls_val,
+            "classRange": cls_val,
+            "targetClass": cls_val,
+            "subject": sub_val,
+            "stream": stream_val,
+            "updatedAt": firestore.SERVER_TIMESTAMP,
+        }, merge=True)
+
+        return jsonify({"status": "success", "id": q_id, "message": "Question updated"}), 200
     except Exception as e:
         return jsonify({"status": "error", "message": str(e)}), 500
 
