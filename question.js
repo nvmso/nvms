@@ -7,6 +7,7 @@ let cachedStudents = [];
 let configuredExamQuestionCount = 30;
 let autoFetchTimer = null;
 let latestAllocatedStudents = [];
+let editingQuestionId = null;
 
 function escapeHtml(str) {
   return String(str ?? "")
@@ -23,6 +24,17 @@ function escapeJsSingle(str) {
     .replace(/'/g, "\\'")
     .replace(/"/g, "&quot;")
     .replace(/\n/g, " ");
+}
+
+function normalizeAnswerKey(val) {
+  const raw = String(val ?? "").trim().toUpperCase();
+  if (!raw) return "";
+  if (["A", "B", "C", "D"].includes(raw)) return raw;
+  if (raw.endsWith(" A") || raw === "OPTION A") return "A";
+  if (raw.endsWith(" B") || raw === "OPTION B") return "B";
+  if (raw.endsWith(" C") || raw === "OPTION C") return "C";
+  if (raw.endsWith(" D") || raw === "OPTION D") return "D";
+  return "";
 }
 
 function getStoredAdminToken() {
@@ -251,6 +263,106 @@ async function fetchConfiguredQuestionLimit() {
   } catch (_) {}
 }
 
+function setFormEditMode(isEditing) {
+  const titleEl = document.getElementById("question-form-title");
+  const cancelBtn = document.getElementById("cancel-edit-btn");
+  const submitBtn =
+    document.getElementById("save-question-btn") ||
+    document.querySelector(".control-box button[onclick='addNewQuestionToBank()']");
+
+  if (titleEl) {
+    titleEl.textContent = isEditing
+      ? "✏️ Edit Saved Exam Question"
+      : "✍️ Add New Exam Question Element";
+  }
+  if (cancelBtn) {
+    cancelBtn.style.display = isEditing ? "inline-block" : "none";
+  }
+  if (submitBtn && !submitBtn.disabled) {
+    submitBtn.textContent = isEditing
+      ? "💾 Update Question in Database Engine"
+      : "➕ Save Question to Database Engine";
+  }
+}
+
+window.cancelEditQuestion = function () {
+  editingQuestionId = null;
+  ["q-text", "q-opt-a", "q-opt-b", "q-opt-c", "q-opt-d"].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.value = "";
+  });
+  setFormEditMode(false);
+};
+
+window.startEditQuestion = function (questionId) {
+  const q = cachedQuestionsList.find(
+    item => String(item.id || item.questionId || item._id || "") === String(questionId)
+  );
+  if (!q) {
+    alert("⚠️ Question record not found.");
+    return;
+  }
+
+  editingQuestionId = String(q.id || q.questionId || q._id || "");
+
+  const clsNum = normalizeClassKey(q) || "6";
+  const clsEl = document.getElementById("q-class-select");
+  if (clsEl) {
+    clsEl.value = clsNum;
+    window.handleAddClassChange();
+  }
+
+  if (parseInt(clsNum, 10) === 11 || parseInt(clsNum, 10) === 12) {
+    const streamEl = document.getElementById("q-stream-select");
+    if (streamEl) {
+      streamEl.value = String(q.stream || "biology").toLowerCase() === "maths" ? "maths" : "biology";
+      window.syncSubjectDropdown("q-class-select", "q-stream-select", "q-subject-select", false);
+    }
+  }
+
+  const subEl = document.getElementById("q-subject-select");
+  if (subEl && q.subject) {
+    const matchedOpt = Array.from(subEl.options).find(
+      o => o.value.toLowerCase() === String(q.subject).trim().toLowerCase()
+    );
+    if (matchedOpt) {
+      subEl.value = matchedOpt.value;
+    } else {
+      const opt = document.createElement("option");
+      opt.value = q.subject;
+      opt.textContent = q.subject;
+      subEl.appendChild(opt);
+      subEl.value = q.subject;
+    }
+  }
+
+  const posEl = document.getElementById("q-positive-marking");
+  if (posEl) posEl.value = String(q.positiveMarking ?? 1);
+
+  const negEl = document.getElementById("q-negative-marking");
+  if (negEl) negEl.value = String(q.negativeMarking ?? 0);
+
+  const qTextEl = document.getElementById("q-text");
+  if (qTextEl) qTextEl.value = q.questionText || q.question || "";
+
+  const optAEl = document.getElementById("q-opt-a");
+  const optBEl = document.getElementById("q-opt-b");
+  const optCEl = document.getElementById("q-opt-c");
+  const optDEl = document.getElementById("q-opt-d");
+
+  if (optAEl) optAEl.value = q.optionA ?? q.options?.A ?? "";
+  if (optBEl) optBEl.value = q.optionB ?? q.options?.B ?? "";
+  if (optCEl) optCEl.value = q.optionC ?? q.options?.C ?? "";
+  if (optDEl) optDEl.value = q.optionD ?? q.options?.D ?? "";
+
+  const ansVal = normalizeAnswerKey(q.correctOption || q.answer);
+  const ansEl = document.getElementById("q-correct-opt");
+  if (ansEl && ansVal) ansEl.value = ansVal;
+
+  setFormEditMode(true);
+  window.scrollTo({ top: 0, behavior: "smooth" });
+};
+
 document.addEventListener("DOMContentLoaded", () => {
   handleAddClassChange();
   handlePrintClassChange();
@@ -302,6 +414,12 @@ window.addNewQuestionToBank = async () => {
     return;
   }
 
+  const normalizedCorrect = normalizeAnswerKey(document.getElementById("q-correct-opt")?.value);
+  if (!["A", "B", "C", "D"].includes(normalizedCorrect)) {
+    alert("❌ Please select a valid Correct Answer Key (A, B, C, or D)!");
+    return;
+  }
+
   const selectedClass = String(document.getElementById("q-class-select")?.value || "6").trim();
   const selectedSubject = String(
     document.getElementById("q-subject-select")?.value || "Maths"
@@ -318,7 +436,11 @@ window.addNewQuestionToBank = async () => {
   const rawNeg = parseFloat(document.getElementById("q-negative-marking")?.value);
   const cleanNeg = Number.isFinite(rawNeg) && rawNeg > 0 ? rawNeg : 0;
 
+  const isEditMode = Boolean(editingQuestionId);
+  const endpoint = isEditMode ? "/api/admin/update_question" : "/api/admin/add_question";
+
   const payload = {
+    ...(isEditMode ? { id: editingQuestionId, questionId: editingQuestionId } : {}),
     classRange: selectedClass,
     classGroup: selectedClass,
     targetClass: selectedClass,
@@ -332,7 +454,7 @@ window.addNewQuestionToBank = async () => {
     optionB: optB,
     optionC: optC,
     optionD: optD,
-    correctOption: document.getElementById("q-correct-opt")?.value || "A"
+    correctOption: normalizedCorrect
   };
 
   const submitBtn =
@@ -340,12 +462,14 @@ window.addNewQuestionToBank = async () => {
     document.querySelector(".control-box button[onclick='addNewQuestionToBank()']");
   if (submitBtn) {
     submitBtn.disabled = true;
-    submitBtn.textContent = "Syncing Question Element with Cloud Frame...";
+    submitBtn.textContent = isEditMode
+      ? "Updating Question in Cloud Frame..."
+      : "Syncing Question Element with Cloud Frame...";
   }
 
   try {
     const res = await fetchWithRetry(
-      `${SERVER_URL}/api/admin/add_question`,
+      `${SERVER_URL}${endpoint}`,
       {
         method: "POST",
         headers: getAdminHeaders(true),
@@ -364,12 +488,18 @@ window.addNewQuestionToBank = async () => {
 
     if (data && data.status === "success") {
       setSyncStatus("Connected", "#4ade80");
-      alert("✅ Success: Question element securely published to the master database!");
+      alert(
+        isEditMode
+          ? "✅ Success: Question updated in the master database!"
+          : "✅ Success: Question element securely published to the master database!"
+      );
 
       ["q-text", "q-opt-a", "q-opt-b", "q-opt-c", "q-opt-d"].forEach(id => {
         const el = document.getElementById(id);
         if (el) el.value = "";
       });
+      editingQuestionId = null;
+      setFormEditMode(false);
       document.getElementById("q-text")?.focus();
 
       await loadSavedQuestions();
@@ -382,7 +512,9 @@ window.addNewQuestionToBank = async () => {
   } finally {
     if (submitBtn) {
       submitBtn.disabled = false;
-      submitBtn.textContent = "➕ Save Question to Database Engine";
+      submitBtn.textContent = editingQuestionId
+        ? "💾 Update Question in Database Engine"
+        : "➕ Save Question to Database Engine";
     }
   }
 };
@@ -459,7 +591,7 @@ window.renderFilteredQuestionsPreview = function () {
     const rawId = String(q.id || q.questionId || q._id || "");
     const safeJsId = escapeJsSingle(rawId);
     const qBody = q.questionText || q.question || "";
-    const qAns = q.correctOption || q.answer || "A";
+    const qAns = normalizeAnswerKey(q.correctOption || q.answer) || "A";
     const posMark = q.positiveMarking ?? 1;
     const negMark = q.negativeMarking ?? 0;
     const optA = q.optionA ?? q.options?.A ?? "";
@@ -474,7 +606,8 @@ window.renderFilteredQuestionsPreview = function () {
           <div>
             <span style="color:#4ade80; margin-right:8px;">+${escapeHtml(posMark)}</span>
             <span style="color:#f87171; margin-right:10px;">Neg: -${escapeHtml(negMark)}</span>
-            <span style="color:#facc15; font-weight:bold; margin-right:15px;">Correct: ${escapeHtml(qAns)}</span>
+            <span style="color:#facc15; font-weight:bold; margin-right:12px;">Correct: ${escapeHtml(qAns)}</span>
+            <button type="button" onclick="startEditQuestion('${safeJsId}')" style="background:#2563eb; color:#fff; border:none; padding:3px 8px; font-size:10px; border-radius:4px; cursor:pointer; font-weight:bold; margin-right:6px;">✏️ Edit</button>
             <button type="button" onclick="deleteQuestion('${safeJsId}')" style="background:#dc2626; color:#fff; border:none; padding:3px 8px; font-size:10px; border-radius:4px; cursor:pointer; font-weight:bold;">🗑️ Delete</button>
           </div>
         </div>
@@ -964,7 +1097,7 @@ function renderMasterAnswerKeyHtml(batchCode, classVal, streamVal, masterSetsMap
       const list = masterSetsMap[setCode]?.flatQuestions || [];
       const rows = list
         .map(q => {
-          const ans = q.correctOption || q.answer || "A";
+          const ans = normalizeAnswerKey(q.correctOption || q.answer) || "A";
           const pos = q.positiveMarking ?? 1;
           const neg = q.negativeMarking ?? 0;
           return `<div style="padding:2px 0; border-bottom:1px dotted #cbd5e1;">Q${q.paperQNo}: <strong>${escapeHtml(ans)}</strong> <span style="color:#475569; font-size:10px;">(${escapeHtml(q.resolvedSubject)} | +${escapeHtml(pos)}/-${escapeHtml(neg)})</span></div>`;
@@ -1207,6 +1340,9 @@ window.deleteQuestion = async function (questionId) {
     }
     const data = await res.json().catch(() => ({}));
     if (data && data.status === "success") {
+      if (editingQuestionId === String(questionId)) {
+        window.cancelEditQuestion();
+      }
       alert("🗑️ Question deleted successfully!");
       await loadSavedQuestions();
     } else {
