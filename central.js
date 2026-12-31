@@ -20,6 +20,14 @@ let pendingReexamStudentId = "";
 let pendingReexamTimeout = null;
 const unrepliedOrgCodes = new Set();
 
+let certificateLogsCache = [];
+let certificateStatsCache = {
+  totalDownloads: 0,
+  paidDownloads: 0,
+  freeDownloads: 0,
+  totalRevenue: 0
+};
+
 function int(val) {
   return Math.floor(Number(val) || 0);
 }
@@ -93,6 +101,37 @@ function formatExamDateDisplay(org) {
   return rawDate;
 }
 
+function getTodayISTDateStr() {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  }).format(new Date());
+}
+
+function normalizeExamDateStr(org = {}) {
+  const raw = String(
+    org?.examDate ||
+      org?.scheduledExamDate ||
+      org?.selectedExamDate ||
+      org?.exam_date ||
+      ""
+  ).trim();
+  const match = raw.match(/^(\d{4}-\d{2}-\d{2})/);
+  return match ? match[1] : "";
+}
+
+function isExamWindowOpenExactDate(org = {}) {
+  const examDate = normalizeExamDateStr(org);
+  if (!examDate) return { open: false, reason: "Exam date not selected" };
+  const todayIST = getTodayISTDateStr();
+  if (todayIST !== examDate) {
+    return { open: false, reason: `Scheduled: ${examDate} (Today: ${todayIST})` };
+  }
+  return { open: true, reason: "Open today" };
+}
+
 function formatMessageTime(msg) {
   const raw = msg?.timestamp || msg?.createdAt || msg?.time || msg?.sentAt;
   if (!raw) return "";
@@ -138,6 +177,63 @@ function buildSafeUpiHref(upiId, payeeName, amount) {
   const safeName = String(payeeName || "Organizer").replace(/[^\w\s.-]/g, "").trim() || "Organizer";
   return `upi://pay?pa=${encodeURIComponent(cleanUpi)}&pn=${encodeURIComponent(safeName)}&am=${encodeURIComponent(String(amt))}&cu=INR`;
 }
+
+function syncPaymentGateUiFromConfig(config = {}) {
+  const regPayEnabled = Boolean(
+    config.registrationPaymentEnabled ??
+      config.isRegistrationPaymentRequired ??
+      config.registrationPayment ??
+      false
+  );
+  const certPayEnabled = Boolean(
+    config.certificatePrintPaymentEnabled ??
+      config.isCertificatePaymentRequired ??
+      config.certificatePayment ??
+      false
+  );
+  const certFee = Math.max(
+    0,
+    Number(config.certificatePrintFee ?? config.certificateFee ?? 50) || 0
+  );
+
+  const regChk = document.getElementById("cfg-reg-pay-enabled");
+  const certChk = document.getElementById("cfg-cert-pay-enabled");
+  const certFeeInput = document.getElementById("cfg-cert-fee");
+
+  if (regChk) regChk.checked = regPayEnabled;
+  if (certChk) certChk.checked = certPayEnabled;
+  if (certFeeInput) certFeeInput.value = certFee;
+
+  if (typeof window.syncPaymentGateBadges === "function") {
+    window.syncPaymentGateBadges();
+  }
+}
+
+window.isRegistrationPaymentEnabled = function () {
+  const el = document.getElementById("cfg-reg-pay-enabled");
+  if (el) return !!el.checked;
+  return Boolean(
+    centralPortalConfig.registrationPaymentEnabled ??
+      centralPortalConfig.isRegistrationPaymentRequired ??
+      false
+  );
+};
+
+window.isCertificatePrintPaymentEnabled = function () {
+  const el = document.getElementById("cfg-cert-pay-enabled");
+  if (el) return !!el.checked;
+  return Boolean(
+    centralPortalConfig.certificatePrintPaymentEnabled ??
+      centralPortalConfig.isCertificatePaymentRequired ??
+      false
+  );
+};
+
+window.getCertificatePrintFee = function () {
+  const el = document.getElementById("cfg-cert-fee");
+  if (el) return Math.max(0, Number(el.value) || 0);
+  return Math.max(0, Number(centralPortalConfig.certificatePrintFee ?? 0) || 0);
+};
 
 function getLocalRefSettledMap() {
   try {
@@ -254,6 +350,51 @@ function getSubjectBadge(student) {
   return "";
 }
 
+function getStudentCertificateDownloadInfo(student) {
+  const stId = String(student?.studentId || student?.id || "").trim().toLowerCase();
+  const roll = String(student?.rollNumber || "").trim().toLowerCase();
+  const orgCode = String(student?.orgCode || student?.schoolCode || "").trim().toUpperCase();
+
+  const matchedLogs = certificateLogsCache.filter(log => {
+    const logStId = String(log?.studentId || "").trim().toLowerCase();
+    const logRoll = String(log?.rollNumber || "").trim().toLowerCase();
+    const logOrg = String(log?.orgCode || "").trim().toUpperCase();
+    if (stId && logStId && logStId === stId) return true;
+    if (roll && logRoll && logRoll === roll && (!orgCode || !logOrg || logOrg === orgCode)) return true;
+    return false;
+  });
+
+  if (matchedLogs.length > 0) {
+    const totalAmount = matchedLogs.reduce((sum, l) => sum + (Number(l?.amount) || 0), 0);
+    const hasPaid = matchedLogs.some(
+      l => String(l?.mode || "").toUpperCase() === "PAID" || Number(l?.amount) > 0
+    );
+    return {
+      downloaded: true,
+      count: matchedLogs.length,
+      amount: totalAmount,
+      mode: hasPaid ? "PAID" : "FREE"
+    };
+  }
+
+  const directFlag = Boolean(
+    student?.certificateDownloaded ||
+      student?.certDownloaded ||
+      student?.certificatePaid
+  );
+  if (directFlag) {
+    const amt = Number(student?.certificateAmount ?? student?.certificatePaidAmount ?? 0) || 0;
+    return {
+      downloaded: true,
+      count: 1,
+      amount: amt,
+      mode: amt > 0 ? "PAID" : "FREE"
+    };
+  }
+
+  return { downloaded: false, count: 0, amount: 0, mode: "NONE" };
+}
+
 function getOrganizerPayoutUpi(org) {
   const code = String(org?.code || org?.orgCode || "").trim().toUpperCase();
   const fromObj = String(org?.upiId || org?.payoutUpi || org?.upi || "").trim();
@@ -362,8 +503,9 @@ function updateNvmsNetProfitDisplay() {
   const profitEl = document.getElementById("nvmso-net-profit-value");
   if (!profitEl) return;
 
-  const onlineFeeConfig = Number(document.getElementById("cfg-online-fee")?.value) || 100;
-  const offlineFeeConfig = Number(document.getElementById("cfg-offline-fee")?.value) || 120;
+  const regFeeActive = window.isRegistrationPaymentEnabled();
+  const onlineFeeConfig = regFeeActive ? Number(document.getElementById("cfg-online-fee")?.value) || 0 : 0;
+  const offlineFeeConfig = regFeeActive ? Number(document.getElementById("cfg-offline-fee")?.value) || 0 : 0;
 
   let totalOnlineReceived = 0;
   let totalNetCashSettled = 0;
@@ -564,6 +706,7 @@ function initializeCentralPanelData() {
           document.getElementById("admin-broadcast-input").value = config.broadcastNotice || "";
         }
 
+        syncPaymentGateUiFromConfig(config);
         setupSmartSwitchesExclusiveRule();
         fetchAllCentralData();
         syncUnrepliedOrganizerChats();
@@ -613,6 +756,21 @@ function setupSmartSwitchesExclusiveRule() {
       }
     });
   }
+
+  ["cfg-reg-pay-enabled", "cfg-cert-pay-enabled", "cfg-online-fee", "cfg-offline-fee", "cfg-cert-fee"].forEach(id => {
+    const el = document.getElementById(id);
+    if (el && el.dataset.payBound !== "1") {
+      el.dataset.payBound = "1";
+      el.addEventListener("change", () => {
+        if (typeof window.syncPaymentGateBadges === "function") window.syncPaymentGateBadges();
+        updateNvmsNetProfitDisplay();
+      });
+      el.addEventListener("input", () => {
+        if (typeof window.syncPaymentGateBadges === "function") window.syncPaymentGateBadges();
+        updateNvmsNetProfitDisplay();
+      });
+    }
+  });
 }
 
 window.saveGlobalConfig = async () => {
@@ -622,6 +780,9 @@ window.saveGlobalConfig = async () => {
   }
 
   const adminUpiEl = document.getElementById("cfg-admin-upi");
+  const regPayEnabled = window.isRegistrationPaymentEnabled();
+  const certPayEnabled = window.isCertificatePrintPaymentEnabled();
+  const certFeeVal = window.getCertificatePrintFee();
   const onlineFeeVal = Math.max(0, Number(document.getElementById("cfg-online-fee")?.value ?? 100) || 0);
   const offlineFeeVal = Math.max(0, Number(document.getElementById("cfg-offline-fee")?.value ?? 120) || 0);
   const totalQuestionsVal = Math.min(300, Math.max(1, Number(document.getElementById("cfg-total-questions")?.value) || 30));
@@ -630,6 +791,11 @@ window.saveGlobalConfig = async () => {
   const payload = {
     onlineFee: onlineFeeVal,
     offlineFee: offlineFeeVal,
+    registrationPaymentEnabled: regPayEnabled,
+    isRegistrationPaymentRequired: regPayEnabled,
+    certificatePrintPaymentEnabled: certPayEnabled,
+    isCertificatePaymentRequired: certPayEnabled,
+    certificatePrintFee: certFeeVal,
     totalQuestions: totalQuestionsVal,
     questionCount: totalQuestionsVal,
     examDurationMinutes: examDurationVal,
@@ -657,7 +823,10 @@ window.saveGlobalConfig = async () => {
       if (!data) return;
       if (data && data.status === "success") {
         centralPortalConfig = { ...centralPortalConfig, ...payload };
-        alert("✅ Command Dispatched: Portal phases, question count, and paper time limit updated!");
+        syncPaymentGateUiFromConfig(centralPortalConfig);
+        alert(
+          `✅ Command Dispatched!\nRegistration Payment: ${regPayEnabled ? "ON (PAID)" : "OFF (FREE)"}\nCertificate Print Payment: ${certPayEnabled ? `ON (₹${certFeeVal})` : "OFF (FREE)"}`
+        );
         renderMergedOrganizersTable();
         updateNvmsNetProfitDisplay();
         loadSchoolRankings();
@@ -667,6 +836,74 @@ window.saveGlobalConfig = async () => {
       }
     })
     .catch(() => alert("❌ Network error while saving config."));
+};
+
+function renderCertificateAuditSection() {
+  const totalEl = document.getElementById("cert-total-downloads");
+  const paidEl = document.getElementById("cert-paid-downloads");
+  const freeEl = document.getElementById("cert-free-downloads");
+  const revEl = document.getElementById("cert-total-revenue");
+  const tbody = document.getElementById("cert-download-log-rows");
+
+  if (totalEl) totalEl.textContent = fmtNum(certificateStatsCache.totalDownloads || 0);
+  if (paidEl) paidEl.textContent = fmtNum(certificateStatsCache.paidDownloads || 0);
+  if (freeEl) freeEl.textContent = fmtNum(certificateStatsCache.freeDownloads || 0);
+  if (revEl) revEl.textContent = fmtNum(certificateStatsCache.totalRevenue || 0);
+
+  if (!tbody) return;
+  if (!certificateLogsCache.length) {
+    tbody.innerHTML =
+      "<tr><td colspan='6' style='text-align:center; color:#64748b; padding:12px;'>No certificate download logs yet.</td></tr>";
+    return;
+  }
+
+  tbody.innerHTML = certificateLogsCache
+    .map(row => {
+      const mode = String(row.mode || (Number(row.amount) > 0 ? "PAID" : "FREE")).toUpperCase();
+      const amt = Number(row.amount) || 0;
+      const when = row.downloadedAt || row.timestamp || row.createdAt || "-";
+      return `
+        <tr style="border-bottom:1px solid #1e293b;">
+          <td style="padding:8px;"><strong>${escapeHtml(formatTitleCaseName(row.studentName || "Student"))}</strong> <span style="color:#94a3b8;">(${escapeHtml(row.rollNumber || "-")})</span></td>
+          <td style="padding:8px;"><code>${escapeHtml(row.orgCode || "-")}</code></td>
+          <td style="padding:8px;"><span style="color:${mode === "PAID" ? "#4ade80" : "#facc15"}; font-weight:800;">${escapeHtml(mode)}</span></td>
+          <td style="padding:8px; color:#4ade80; font-weight:700;">₹${fmtNum(amt)}</td>
+          <td style="padding:8px;"><code>${escapeHtml(row.utrNumber || row.paymentRef || "-")}</code></td>
+          <td style="padding:8px; color:#94a3b8;">${escapeHtml(String(when))}</td>
+        </tr>
+      `;
+    })
+    .join("");
+}
+
+window.fetchCertificateAuditLog = async function () {
+  if (!adminToken) return;
+  try {
+    const res = await fetch(`${SERVER_URL}/api/admin/certificate_downloads`, {
+      method: "GET",
+      headers: getAdminHeaders(false)
+    });
+    if (res.status === 401) {
+      window.logoutAdminSession();
+      return;
+    }
+    const data = await res.json().catch(() => ({}));
+    if (!data || data.status !== "success") return;
+
+    certificateLogsCache = Array.isArray(data.logs) ? data.logs : [];
+    const logs = certificateLogsCache;
+    const paidLogs = logs.filter(x => String(x.mode || "").toUpperCase() === "PAID" || Number(x.amount) > 0);
+    const computedRevenue = paidLogs.reduce((sum, x) => sum + (Number(x.amount) || 0), 0);
+
+    certificateStatsCache = {
+      totalDownloads: data.stats?.totalDownloads ?? logs.length,
+      paidDownloads: data.stats?.paidDownloads ?? paidLogs.length,
+      freeDownloads: data.stats?.freeDownloads ?? Math.max(0, logs.length - paidLogs.length),
+      totalRevenue: data.stats?.totalRevenue ?? computedRevenue
+    };
+    renderCertificateAuditSection();
+    loadSchoolStudentLedger();
+  } catch (_) {}
 };
 
 function fetchAllCentralData() {
@@ -710,6 +947,7 @@ function fetchAllCentralData() {
       updateNvmsNetProfitDisplay();
       populateSchoolDropdowns();
       loadSchoolRankings();
+      fetchCertificateAuditLog();
       loadSchoolStudentLedger();
     })
     .catch(() => {});
@@ -854,13 +1092,15 @@ function renderMergedOrganizersTable() {
   }
 
   tbody.innerHTML = "";
-  const onlineFeeConfig = Number(document.getElementById("cfg-online-fee")?.value) || 100;
-  const offlineFeeConfig = Number(document.getElementById("cfg-offline-fee")?.value) || 120;
+  const regFeeActive = window.isRegistrationPaymentEnabled();
+  const onlineFeeConfig = regFeeActive ? Number(document.getElementById("cfg-online-fee")?.value) || 0 : 0;
+  const offlineFeeConfig = regFeeActive ? Number(document.getElementById("cfg-offline-fee")?.value) || 0 : 0;
 
   allOrganizersCache.forEach(org => {
     const m = computeOrganizerMetrics(org, onlineFeeConfig, offlineFeeConfig);
     const code = m.code;
     const examDateText = formatExamDateDisplay(org);
+    const dateWindow = isExamWindowOpenExactDate(org);
     const needsChatBlink = unrepliedOrgCodes.has(code);
     const isPrincipalOk = isOrganizerPrincipalApproved(org);
     const orgCodeColor = isPrincipalOk ? "#38bdf8" : "#fb923c";
@@ -936,8 +1176,9 @@ function renderMergedOrganizersTable() {
           <span style="font-size:12px; color:#cbd5e1; font-weight:600;">${escapeHtml(org.schoolName || "School")}</span><br>
           <span style="background:#1e293b; padding:1px 6px; border-radius:4px; font-size:10px; font-weight:bold; color:${m.examMode === "offline" ? "#fbbf24" : "#38bdf8"}">${escapeHtml(m.examMode.toUpperCase())}</span>
         </td>
-        <td style="padding:10px; color:#facc15; font-weight:700; font-size:12px;">
-          ${escapeHtml(examDateText)}
+        <td style="padding:10px; font-size:12px;">
+          <div style="color:#facc15; font-weight:700;">${escapeHtml(examDateText)}</div>
+          <span style="font-size:10px; color:${dateWindow.open ? "#4ade80" : "#94a3b8"};">${escapeHtml(dateWindow.open ? "Open Today" : "Locked")}</span>
         </td>
         <td style="padding:10px;">
           <strong>${escapeHtml(formatTitleCaseName(org.name || org.coordinatorName || "N/A"))}</strong><br>
@@ -1796,7 +2037,7 @@ window.loadSchoolStudentLedger = function () {
 
   if (!list.length) {
     tbody.innerHTML =
-      "<tr><td colspan='5' style='text-align:center; color:#64748b; padding:15px;'>No students found for this selection.</td></tr>";
+      "<tr><td colspan='6' style='text-align:center; color:#64748b; padding:15px;'>No students found for this selection.</td></tr>";
     return;
   }
 
@@ -1810,6 +2051,11 @@ window.loadSchoolStudentLedger = function () {
       const isDirectOnline = isDirectNvmsOnlineStudent(s);
       const examMode = getStudentExamMode(s);
       const isOnlineExamDone = hasOnlineExamCompleted(s);
+      const certInfo = getStudentCertificateDownloadInfo(s);
+
+      const certCellHtml = certInfo.downloaded
+        ? `<span style="color:#4ade80; font-weight:800;">Downloaded</span><br><span style="color:#facc15; font-size:11px; font-weight:700;">${certInfo.amount > 0 ? `₹${fmtNum(certInfo.amount)}` : "FREE"}</span>`
+        : `<span style="color:#64748b; font-size:11px;">Not Downloaded</span>`;
 
       const utrHtml = s.utrNumber
         ? `<br><code style="color:#facc15; font-size:11px;">UTR: ${escapeHtml(s.utrNumber)}</code>`
@@ -1852,6 +2098,7 @@ window.loadSchoolStudentLedger = function () {
             <strong>${escapeHtml(displayName)}${getSubjectBadge(s)}</strong> ${modeTag}<br>
             <span style="font-size:11px; color:#94a3b8;">${escapeHtml(s.orgCode || "")} • Roll: ${escapeHtml(s.rollNumber || "")}</span>
           </td>
+          <td style="padding:10px;">${certCellHtml}</td>
           <td style="padding:10px;">Class ${escapeHtml(s.studentClass || "-")}</td>
           <td style="padding:10px;">
             <span style="color:${isApproved ? "#4ade80" : "#f59e0b"}; font-weight:bold;">${escapeHtml(s.paymentStatus || "Pending")}</span>${utrHtml}
