@@ -159,8 +159,8 @@
           <label for="org-exam-mode-select">Choose Applicable Mode (Select Required):</label>
           <select id="org-exam-mode-select" onchange="updateExamMode(this.value)" style="background:#020617; color:#fff; border:1px solid #475569; padding:10px; border-radius:6px; width:100%;">
             <option value="" selected>-- Select Mode --</option>
-            <option id="opt-online-fee" value="online">Online Mode (Smart Smartphone/PC - ₹100 Fee)</option>
-            <option id="opt-offline-fee" value="offline">Offline Desk Mode (OMR / Physical Sheet Paper - ₹120 Fee)</option>
+            <option id="opt-online-fee" value="online">Online Mode (Smart Smartphone/PC)</option>
+            <option id="opt-offline-fee" value="offline">Offline Desk Mode (OMR / Physical Sheet Paper)</option>
           </select>
           <small id="org-mode-status-text" style="display:block; margin-top:5px; font-size:11px; color:#facc15;">Mode not selected yet. Please select Online or Offline mode.</small>
         </div>
@@ -179,7 +179,7 @@
           <small id="org-upi-status-text" style="display:block; margin-top:5px; font-size:11px; color:#94a3b8;"></small>
         </div>
       </div>
-      <p style="font-size:13px; color:#94a3b8;">Current Fee per Student: <strong style="color:#fbbf24;">₹<span id="current-applicable-fee">--</span></strong> <span id="commission-base-note" style="font-size:11px; color:#64748b;">(15% Direct &amp; 5% Referral calculated on Online Fee ₹100 base)</span></p>
+      <p style="font-size:13px; color:#94a3b8;">Current Fee per Student: <strong style="color:#fbbf24;">₹<span id="current-applicable-fee">--</span></strong> <span id="commission-base-note" style="font-size:11px; color:#64748b;"></span></p>
 
       <hr style="border-color:#1e293b; margin: 15px 0;">
 
@@ -193,7 +193,7 @@
     </div>
 
     <!-- FINANCIAL LEDGER & COMMISSION MATRIX -->
-    <div class="card-box" style="border:1px solid #f59e0b; margin-top: 15px;">
+    <div id="org-financial-section" class="card-box" style="border:1px solid #f59e0b; margin-top: 15px;">
       <h3 style="color:#f59e0b; margin-top:0; margin-bottom:15px;">💰 Financial Ledger &amp; Commission Matrix</h3>
 
       <div style="display:grid; grid-template-columns: repeat(6, 1fr); gap:12px;">
@@ -253,18 +253,12 @@
               <th style="padding: 10px;">Mode</th>
               <th style="padding: 10px;">Marks &amp; Percentage</th>
               <th style="padding: 10px;">Payment Status &amp; UTR</th>
-              <th style="padding: 10px;">Action / Approval</th>
+              <th style="padding: 10px;">Action / Approval / Delete</th>
             </tr>
           </thead>
           <tbody id="student-roster-rows" style="color: #f8fafc;"></tbody>
         </table>
       </div>
-    </div>
-
-    <!-- OFFICIAL RESULT & RANKING VIEW -->
-    <div id="org-result-ranking-box" class="card-box hidden" style="border:2px solid #facc15; margin-top: 15px; background: #0f172a;">
-      <h3 style="color:#facc15; margin-bottom:10px;">🏆 Official Class-wise Result &amp; Ranking</h3>
-      <div id="org-ranking-content" style="font-size: 13px; color: #cbd5e1;">Result declared. Loading ranking table...</div>
     </div>
 
     <!-- COLLAPSIBLE SUPPORT CHAT BOX -->
@@ -289,6 +283,6 @@
   </div>
 </div>
 
-<script src="organizer.js?v=46"></script>
+<script src="organizer.js?v=48"></script>
 </body>
 </html>
