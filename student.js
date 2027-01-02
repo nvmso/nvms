@@ -1,4 +1,6 @@
 const SERVER_URL = "https://nvmso-backend.onrender.com";
+const MAX_PHOTO_CHANGES = 2;
+
 let activeUpiString = "";
 let isOrganizerVerified = false;
 let verifiedOrgExamMode = "online";
@@ -8,6 +10,11 @@ let studentSessionData = null;
 let examTimerInterval = null;
 let isAutoSubmittingExam = false;
 let isSubmittingExam = false;
+
+let uploadedPassportPhotoDataUrl = "";
+let photoChangeCount = 0;
+let isPhotoLockedPermanently = false;
+let lastResultPayload = null;
 
 const SENIOR_MATHS_SUBJECTS = ["Mathematics", "Physics", "Chemistry", "Reasoning"];
 const SENIOR_BIO_SUBJECTS = ["Zoology", "Botany", "Chemistry", "General Science"];
@@ -21,11 +28,53 @@ function escapeHtml(str) {
     .replace(/'/g, "&#39;");
 }
 
+function isSafeImageSrc(src) {
+  const s = String(src || "").trim();
+  return (
+    /^https?:\/\/[^\s"'<>]+$/i.test(s) ||
+    /^data:image\/(png|jpeg|jpg|webp);base64,[a-zA-Z0-9+/=]+$/i.test(s)
+  );
+}
+
 function formatTitleCase(str) {
   return String(str ?? "")
     .trim()
     .toLowerCase()
     .replace(/\b([a-z])/g, (_, ch) => ch.toUpperCase());
+}
+
+function isRegistrationFeeEnabled() {
+  return Boolean(
+    portalConfigData.registrationPaymentEnabled ??
+      portalConfigData.isRegistrationPaymentRequired ??
+      portalConfigData.registrationPayment ??
+      false
+  );
+}
+
+function isCertificateFeeEnabled() {
+  return Boolean(
+    portalConfigData.certificatePrintPaymentEnabled ??
+      portalConfigData.isCertificatePaymentRequired ??
+      portalConfigData.certificatePayment ??
+      false
+  );
+}
+
+function getCertificateFeeAmount() {
+  return Math.max(0, Number(portalConfigData.certificatePrintFee ?? portalConfigData.certificateFee ?? 0) || 0);
+}
+
+function syncRegistrationFeeBanner() {
+  const banner = document.getElementById("reg-fee-status-banner");
+  if (!banner) return;
+  if (!isRegistrationFeeEnabled()) {
+    banner.textContent = "Registration Fee Status: FREE (Payment Switch OFF by Central Admin)";
+    return;
+  }
+  const onFee = Number(portalConfigData.onlineFee ?? 100);
+  const offFee = Number(portalConfigData.offlineFee ?? 120);
+  banner.textContent = `Registration Fee Status: PAID (Online ₹${onFee} / Offline ₹${offFee})`;
 }
 
 function normalizeSubjectLabel(sub) {
@@ -46,21 +95,87 @@ function getSubjectSortPriority(subjectName) {
   return 3;
 }
 
+function numberToWords(num) {
+  const n = Math.floor(Number(num));
+  if (!Number.isFinite(n)) return "Zero Only";
+  if (n === 0) return "Zero Only";
+  if (n < 0) return `Minus ${numberToWords(Math.abs(n))}`;
+
+  const ones = ["", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine"];
+  const teens = ["Ten", "Eleven", "Twelve", "Thirteen", "Fourteen", "Fifteen", "Sixteen", "Seventeen", "Eighteen", "Nineteen"];
+  const tens = ["", "", "Twenty", "Thirty", "Forty", "Fifty", "Sixty", "Seventy", "Eighty", "Ninety"];
+
+  const chunkWords = x => {
+    let out = "";
+    if (x >= 100) {
+      out += `${ones[Math.floor(x / 100)]} Hundred `;
+      x %= 100;
+    }
+    if (x >= 20) {
+      out += `${tens[Math.floor(x / 10)]} `;
+      x %= 10;
+    }
+    if (x >= 10) {
+      out += `${teens[x - 10]} `;
+      x = 0;
+    }
+    if (x > 0) out += `${ones[x]} `;
+    return out.trim();
+  };
+
+  let words = "";
+  const rem = n % 1000;
+  const thousands = Math.floor(n / 1000);
+  if (thousands > 0) words += `${chunkWords(thousands)} Thousand `;
+  if (rem > 0) words += chunkWords(rem);
+  return `${words.trim()} Only`;
+}
+
+function formatOrdinalRank(rankVal) {
+  const r = Number(rankVal);
+  if (!Number.isFinite(r) || r <= 0) return "-";
+  const mod100 = r % 100;
+  if (mod100 >= 11 && mod100 <= 13) return `${r}th`;
+  const mod10 = r % 10;
+  if (mod10 === 1) return `${r}st`;
+  if (mod10 === 2) return `${r}nd`;
+  if (mod10 === 3) return `${r}rd`;
+  return `${r}th`;
+}
+
 function buildSafeUpiUri(upiId, payeeName, amount) {
   const cleanUpi = String(upiId || "").trim();
   const amt = Number(amount);
-  if (!cleanUpi || !cleanUpi.includes("@") || !Number.isFinite(amt) || amt <= 0) {
-    return "";
-  }
-  const safePayee =
-    String(payeeName || "NVMSO").replace(/[^\w\s.-]/g, "").trim() || "NVMSO";
+  if (!cleanUpi || !cleanUpi.includes("@") || !Number.isFinite(amt) || amt <= 0) return "";
+  const safePayee = String(payeeName || "NVMSO").replace(/[^\w\s.-]/g, "").trim() || "NVMSO";
   return `upi://pay?pa=${encodeURIComponent(cleanUpi)}&pn=${encodeURIComponent(safePayee)}&am=${encodeURIComponent(String(amt))}&cu=INR`;
+}
+
+function getTodayISTDateStr() {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  }).format(new Date());
+}
+
+function normalizeExamDateStr(student = {}) {
+  const raw = String(
+    student?.examDate ||
+      student?.scheduledExamDate ||
+      student?.selectedExamDate ||
+      student?.exam_date ||
+      ""
+  ).trim();
+  const match = raw.match(/^(\d{4}-\d{2}-\d{2})/);
+  return match ? match[1] : "";
 }
 
 document.addEventListener("DOMContentLoaded", () => {
   fetchPortalConfig();
 
-  ["std-roll", "login-roll", "res-roll"].forEach(id => {
+  ["std-roll", "res-roll"].forEach(id => {
     const el = document.getElementById(id);
     if (el) {
       el.addEventListener("input", function () {
@@ -80,12 +195,17 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 });
 
+function extractClassNumber(val) {
+  const digits = String(val ?? "").replace(/\D/g, "");
+  return digits ? parseInt(digits, 10) : 0;
+}
+
 function getExamDurationMinutes() {
   const mins = Number(
     portalConfigData.examDurationMinutes ||
-    portalConfigData.paperTimeLimit ||
-    portalConfigData.durationMinutes ||
-    30
+      portalConfigData.paperTimeLimit ||
+      portalConfigData.durationMinutes ||
+      30
   );
   return mins > 0 ? mins : 30;
 }
@@ -93,9 +213,9 @@ function getExamDurationMinutes() {
 function getConfiguredQuestionLimit() {
   const count = Number(
     portalConfigData.totalQuestions ||
-    portalConfigData.questionCount ||
-    portalConfigData.maxQuestions ||
-    30
+      portalConfigData.questionCount ||
+      portalConfigData.maxQuestions ||
+      30
   );
   return count > 0 ? count : 30;
 }
@@ -103,124 +223,12 @@ function getConfiguredQuestionLimit() {
 function updateExamMetaDisplays(actualQuestionCount) {
   const mins = getExamDurationMinutes();
   const qCount = actualQuestionCount > 0 ? actualQuestionCount : getConfiguredQuestionLimit();
-
   const instMinsEl = document.getElementById("inst-duration-mins");
   const instQEl = document.getElementById("inst-question-count");
   const examQEl = document.getElementById("exam-question-count");
-
   if (instMinsEl) instMinsEl.textContent = mins;
   if (instQEl) instQEl.textContent = qCount;
   if (examQEl) examQEl.textContent = `📝 Questions: ${qCount}`;
-}
-
-function extractClassNumber(val) {
-  const digits = String(val ?? "").replace(/\D/g, "");
-  return digits ? parseInt(digits, 10) : 0;
-}
-
-function resolveQuestionBucket(q) {
-  const rawGroup = String(
-    q.classGroup || q.classRange || q.targetClass || q.classCategory || q.group || ""
-  )
-    .trim()
-    .toLowerCase();
-  const rawSub = String(q.subject || "").trim().toLowerCase();
-  const rawStream = String(q.stream || "").trim().toLowerCase();
-
-  const clsNum = extractClassNumber(rawGroup || q.studentClass || q.class || "");
-  if (clsNum >= 1 && clsNum <= 10) {
-    return `class-${clsNum}`;
-  }
-  if (clsNum >= 11 && clsNum <= 12) {
-    if (
-      rawStream.includes("bio") ||
-      rawStream.includes("zoology") ||
-      rawStream.includes("botany") ||
-      rawSub.includes("(bio)") ||
-      ["zoology", "botany", "general science"].includes(rawSub)
-    ) {
-      return `class-${clsNum}-biology`;
-    }
-    if (
-      rawStream.includes("math") ||
-      rawStream.includes("sci") ||
-      rawSub.includes("(maths)") ||
-      ["mathematics", "physics", "reasoning"].includes(rawSub)
-    ) {
-      return `class-${clsNum}-maths`;
-    }
-    return `class-${clsNum}`;
-  }
-
-  if (rawGroup.includes("3") && rawGroup.includes("5")) return "3-5";
-  if (rawGroup.includes("6") && rawGroup.includes("8")) return "6-8";
-  if (rawGroup.includes("9") && rawGroup.includes("10")) return "9-10";
-  if (rawGroup.includes("11") || rawGroup.includes("12")) {
-    if (rawStream.includes("bio") || rawSub.includes("zoology") || rawSub.includes("botany")) {
-      return "11-12-biology";
-    }
-    return "11-12-maths";
-  }
-
-  return "";
-}
-
-function filterQuestionsForStudent(questions, student) {
-  const clsNum = extractClassNumber(student?.studentClass || student?.class || "");
-  if (!clsNum) return [];
-
-  const streamRaw = String(student?.stream || "").trim().toLowerCase();
-
-  let studentBucket = "";
-  if (clsNum >= 1 && clsNum <= 10) {
-    studentBucket = `class-${clsNum}`;
-  } else if (clsNum >= 11 && clsNum <= 12) {
-    if (streamRaw.includes("bio")) {
-      studentBucket = `class-${clsNum}-biology`;
-    } else {
-      studentBucket = `class-${clsNum}-maths`;
-    }
-  }
-
-  return (questions || []).filter(q => {
-    const qBucket = resolveQuestionBucket(q);
-    const qClsNum = extractClassNumber(
-      q.classGroup || q.classRange || q.targetClass || q.studentClass || q.class || ""
-    );
-    const qSubNorm = normalizeSubjectLabel(q.subject || "").toLowerCase();
-
-    if (clsNum >= 1 && clsNum <= 10) {
-      return qBucket === `class-${clsNum}` || qClsNum === clsNum;
-    }
-
-    if (clsNum >= 11 && clsNum <= 12) {
-      if (studentBucket.endsWith("-maths")) {
-        const validBucket =
-          qBucket === `class-${clsNum}-maths` ||
-          qBucket === `class-${clsNum}` ||
-          qBucket === "11-12-maths";
-        const allowedSub =
-          !qSubNorm ||
-          qSubNorm === "general" ||
-          SENIOR_MATHS_SUBJECTS.map(x => x.toLowerCase()).includes(qSubNorm);
-        return validBucket && allowedSub;
-      }
-
-      if (studentBucket.endsWith("-biology")) {
-        const validBucket =
-          qBucket === `class-${clsNum}-biology` ||
-          qBucket === `class-${clsNum}` ||
-          qBucket === "11-12-biology";
-        const allowedSub =
-          !qSubNorm ||
-          qSubNorm === "general" ||
-          SENIOR_BIO_SUBJECTS.map(x => x.toLowerCase()).includes(qSubNorm);
-        return validBucket && allowedSub;
-      }
-    }
-
-    return false;
-  });
 }
 
 function fetchPortalConfig() {
@@ -238,34 +246,19 @@ function fetchPortalConfig() {
         portalConfigData = data.config || {};
         activeUpiString = String(portalConfigData.adminUpiId || "narmada@upi").trim();
         updateExamMetaDisplays();
+        syncRegistrationFeeBanner();
 
-        const isRegOpen = !!portalConfigData.isRegistrationOpen;
-        const isExamActive = !!portalConfigData.isExamActive;
-        const isResultDeclared = !!portalConfigData.isResultDeclared;
-
-        if (isResultDeclared) {
+        if (portalConfigData.isResultDeclared) {
           resultView?.classList.remove("hidden");
-          if (statusMsg) {
-            statusMsg.textContent = "🏆 Exam Results Officially Declared!";
-            statusMsg.style.color = "#facc15";
-          }
-        } else if (isExamActive) {
+          if (statusMsg) statusMsg.textContent = "🏆 Exam Results Officially Declared!";
+        } else if (portalConfigData.isExamActive) {
           examView?.classList.remove("hidden");
-          if (statusMsg) {
-            statusMsg.textContent = "✍️ Online Exam Portal is Active. Login to start.";
-            statusMsg.style.color = "#0284c7";
-          }
-        } else if (isRegOpen) {
+          if (statusMsg) statusMsg.textContent = "✍️ Online Exam Portal is Active. Login to start.";
+        } else if (portalConfigData.isRegistrationOpen) {
           regView?.classList.remove("hidden");
-          if (statusMsg) {
-            statusMsg.textContent = "🟢 NVMSO Registration is Live & Active.";
-            statusMsg.style.color = "#10b981";
-          }
-        } else {
-          if (statusMsg) {
-            statusMsg.textContent = "🔴 Portal is currently offline / locked by Central Admin.";
-            statusMsg.style.color = "#ef4444";
-          }
+          if (statusMsg) statusMsg.textContent = "🟢 NVMSO Registration is Live & Active.";
+        } else if (statusMsg) {
+          statusMsg.textContent = "🔴 Portal is currently offline / locked by Central Admin.";
         }
       }
     })
@@ -280,10 +273,10 @@ window.fetchSchoolName = function (val) {
   const onlineSection = document.getElementById("online-payment-section");
 
   if (!val || val.trim().length < 4) {
-    if (display) display.innerText = "";
+    if (display) display.textContent = "";
     isOrganizerVerified = false;
-    if (modeBadge) modeBadge.innerText = "Exam Conduct Mode: ENTER ORGANIZER CODE FIRST";
-    if (onlineSection) onlineSection.style.display = "none";
+    if (modeBadge) modeBadge.textContent = "Exam Conduct Mode: ENTER ORGANIZER CODE FIRST";
+    onlineSection?.classList.add("hidden");
     return;
   }
 
@@ -295,26 +288,22 @@ window.fetchSchoolName = function (val) {
     .then(res => res.json())
     .then(data => {
       if (data && data.status === "success") {
-        if (display) {
-          display.innerHTML = `✅ School Authorized: <strong style="color:#10b981;">${escapeHtml(data.schoolName)}</strong>`;
-        }
-        if (modeBadge) {
-          modeBadge.innerText = `EXAM CONDUCT MODE: ${String(data.examMode || "online").toUpperCase()}`;
-        }
+        if (display) display.textContent = `✅ School Authorized: ${data.schoolName}`;
+        if (modeBadge) modeBadge.textContent = `EXAM CONDUCT MODE: ${String(data.examMode || "online").toUpperCase()}`;
         isOrganizerVerified = true;
         verifiedOrgExamMode = data.examMode || "online";
-        if (document.getElementById("payment-mode")?.value === "online" && onlineSection) {
-          onlineSection.style.display = "block";
+        if (isRegistrationFeeEnabled() && document.getElementById("payment-mode")?.value === "online") {
+          onlineSection?.classList.remove("hidden");
+          renderDynamicUPIQR();
         }
-        renderDynamicUPIQR();
       } else {
-        if (display) display.innerText = "❌ Invalid Organizer Code!";
+        if (display) display.textContent = "❌ Invalid Organizer Code!";
         isOrganizerVerified = false;
-        if (onlineSection) onlineSection.style.display = "none";
+        onlineSection?.classList.add("hidden");
       }
     })
     .catch(() => {
-      if (display) display.innerText = "⚠️ Unable to verify code right now.";
+      if (display) display.textContent = "⚠️ Unable to verify code right now.";
       isOrganizerVerified = false;
     });
 };
@@ -323,7 +312,7 @@ function renderDynamicUPIQR() {
   const qrBox = document.getElementById("dynamic-qr-container");
   if (!qrBox) return;
   qrBox.innerHTML = "";
-  if (!isOrganizerVerified) return;
+  if (!isOrganizerVerified || !isRegistrationFeeEnabled()) return;
   const fee =
     verifiedOrgExamMode === "offline"
       ? Number(portalConfigData.offlineFee) || 120
@@ -335,10 +324,7 @@ function renderDynamicUPIQR() {
 }
 
 window.openDirectUpiApp = function () {
-  if (!isOrganizerVerified) {
-    alert("Verify School Organizer Code first!");
-    return;
-  }
+  if (!isOrganizerVerified || !isRegistrationFeeEnabled()) return;
   const fee =
     verifiedOrgExamMode === "offline"
       ? Number(portalConfigData.offlineFee) || 120
@@ -363,102 +349,80 @@ window.showReviewDetailsModal = function () {
       return;
     }
   }
-
   const selectedClassVal = document.getElementById("std-class").value;
   const isSenior = extractClassNumber(selectedClassVal) >= 11;
   const streamVal = isSenior ? (document.getElementById("std-stream")?.value || "").trim() : "";
-
   if (isSenior && !streamVal) {
     alert("⚠️ Please select Academic Stream (Maths or Biology) for Class 11–12!");
     return;
   }
 
-  const schoolNameDisplayElem = document.getElementById("school-name-display");
-  const schoolFullName = schoolNameDisplayElem
-    ? schoolNameDisplayElem.textContent.replace("✅ School Authorized: ", "")
-    : document.getElementById("org-code").value.toUpperCase();
+  const schoolFullName =
+    (document.getElementById("school-name-display")?.textContent || "").replace("✅ School Authorized: ", "") ||
+    document.getElementById("org-code").value.toUpperCase();
 
-  const formattedStudentName = formatTitleCase(document.getElementById("std-name").value);
-  const formattedMotherName = formatTitleCase(document.getElementById("std-mother").value);
-  const formattedFatherName = formatTitleCase(document.getElementById("std-father").value);
-
-  const streamRow = isSenior
-    ? `<div style="display: flex; gap: 12px; margin-bottom: 10px; border-bottom: 1px dashed #334155; padding-bottom: 8px; text-align: left;">
-        <span style="color: #94a3b8; width: 140px; flex-shrink: 0;">Academic Stream :-</span>
-        <strong style="color: #c084fc;">${escapeHtml(streamVal)}</strong>
-      </div>`
-    : "";
-
-  const reviewHtml = `
-    <div style="display: flex; gap: 12px; margin-bottom: 10px; border-bottom: 1px dashed #334155; padding-bottom: 8px; text-align: left;">
-      <span style="color: #94a3b8; width: 140px; flex-shrink: 0;">School Name :-</span> 
-      <strong style="color: #4ade80;">${escapeHtml(schoolFullName)}</strong>
-    </div>
-    <div style="display: flex; gap: 12px; margin-bottom: 10px; border-bottom: 1px dashed #334155; padding-bottom: 8px; text-align: left;">
-      <span style="color: #94a3b8; width: 140px; flex-shrink: 0;">Coordinator Code :-</span> 
-      <strong style="color: #38bdf8;">${escapeHtml(document.getElementById("org-code").value.toUpperCase())}</strong>
-    </div>
-    <div style="display: flex; gap: 12px; margin-bottom: 10px; border-bottom: 1px dashed #334155; padding-bottom: 8px; text-align: left;">
-      <span style="color: #94a3b8; width: 140px; flex-shrink: 0;">Student Name :-</span> 
-      <strong style="color: #fff;">${escapeHtml(formattedStudentName)}</strong>
-    </div>
-    <div style="display: flex; gap: 12px; margin-bottom: 10px; border-bottom: 1px dashed #334155; padding-bottom: 8px; text-align: left;">
-      <span style="color: #94a3b8; width: 140px; flex-shrink: 0;">Mother's Name :-</span> 
-      <strong style="color: #fff;">${escapeHtml(formattedMotherName)}</strong>
-    </div>
-    <div style="display: flex; gap: 12px; margin-bottom: 10px; border-bottom: 1px dashed #334155; padding-bottom: 8px; text-align: left;">
-      <span style="color: #94a3b8; width: 140px; flex-shrink: 0;">Father's Name :-</span> 
-      <strong style="color: #fff;">${escapeHtml(formattedFatherName)}</strong>
-    </div>
-    <div style="display: flex; gap: 12px; margin-bottom: 10px; border-bottom: 1px dashed #334155; padding-bottom: 8px; text-align: left;">
-      <span style="color: #94a3b8; width: 140px; flex-shrink: 0;">Class :-</span> 
-      <strong style="color: #facc15;">Class ${escapeHtml(selectedClassVal)}</strong>
-    </div>
-    ${streamRow}
-    <div style="display: flex; gap: 12px; margin-bottom: 10px; border-bottom: 1px dashed #334155; padding-bottom: 8px; text-align: left;">
-      <span style="color: #94a3b8; width: 140px; flex-shrink: 0;">Roll Number :-</span> 
-      <strong style="color: #38bdf8;">${escapeHtml(document.getElementById("std-roll").value)}</strong>
-    </div>
-    <div style="display: flex; gap: 12px; text-align: left;">
-      <span style="color: #94a3b8; width: 140px; flex-shrink: 0;">Contact Number :-</span> 
-      <strong style="color: #fff;">${escapeHtml(document.getElementById("std-contact").value)}</strong>
-    </div>
+  document.getElementById("review-content").innerHTML = `
+    <div><strong>School Name:</strong> ${escapeHtml(schoolFullName)}</div>
+    <div><strong>Coordinator Code:</strong> ${escapeHtml(document.getElementById("org-code").value.toUpperCase())}</div>
+    <div><strong>Student Name:</strong> ${escapeHtml(formatTitleCase(document.getElementById("std-name").value))}</div>
+    <div><strong>Mother's Name:</strong> ${escapeHtml(formatTitleCase(document.getElementById("std-mother").value))}</div>
+    <div><strong>Father's Name:</strong> ${escapeHtml(formatTitleCase(document.getElementById("std-father").value))}</div>
+    <div><strong>Class:</strong> Class ${escapeHtml(selectedClassVal)}${streamVal ? ` (${escapeHtml(streamVal)})` : ""}</div>
+    <div><strong>Roll Number:</strong> ${escapeHtml(document.getElementById("std-roll").value)}</div>
+    <div><strong>Contact Number:</strong> ${escapeHtml(document.getElementById("std-contact").value)}</div>
   `;
-  document.getElementById("review-content").innerHTML = reviewHtml;
-  document.getElementById("details-section").style.display = "none";
-  document.getElementById("review-section").style.display = "block";
+
+  document.getElementById("details-section").classList.add("hidden");
+  document.getElementById("review-section").classList.remove("hidden");
   window.scrollTo({ top: 0, behavior: "smooth" });
 };
 
 window.backToEditDetails = function () {
-  document.getElementById("review-section").style.display = "none";
-  document.getElementById("details-section").style.display = "block";
+  document.getElementById("review-section").classList.add("hidden");
+  document.getElementById("details-section").classList.remove("hidden");
 };
 
 window.proceedToPaymentFromReview = function () {
-  document.getElementById("review-section").style.display = "none";
-  document.getElementById("payment-section").style.display = "block";
-  renderDynamicUPIQR();
+  document.getElementById("review-section").classList.add("hidden");
+  if (!isRegistrationFeeEnabled()) {
+    window.submitStudentRegistration(true);
+    return;
+  }
+  document.getElementById("payment-section").classList.remove("hidden");
+  handlePaymentModeChange(document.getElementById("payment-mode")?.value || "online");
   window.scrollTo({ top: 0, behavior: "smooth" });
 };
 
 window.backToDetails = function () {
-  document.getElementById("payment-section").style.display = "none";
-  document.getElementById("details-section").style.display = "block";
+  document.getElementById("payment-section").classList.add("hidden");
+  document.getElementById("details-section").classList.remove("hidden");
 };
 
 window.toggleQrDisplay = function () {
-  const qrDiv = document.getElementById("dynamic-qr-container");
-  if (!qrDiv) return;
-  qrDiv.style.display =
-    qrDiv.style.display === "none" || qrDiv.style.display === "" ? "flex" : "none";
+  document.getElementById("dynamic-qr-container")?.classList.toggle("hidden");
 };
 
-window.submitStudentRegistration = function () {
-  const payMode = document.getElementById("payment-mode")?.value || "online";
-  const utrInput = document.getElementById("std-utr") ? document.getElementById("std-utr").value.trim() : "";
+window.handlePaymentModeChange = mode => {
+  const onlineSec = document.getElementById("online-payment-section");
+  const showOnline = isRegistrationFeeEnabled() && mode === "online" && isOrganizerVerified;
+  onlineSec?.classList.toggle("hidden", !showOnline);
+  if (showOnline) renderDynamicUPIQR();
+};
 
-  if (payMode === "online" && (!utrInput || utrInput.length < 6)) {
+window.handleClassChange = val => {
+  const isSenior = extractClassNumber(val) >= 11;
+  document.getElementById("senior-stream-container")?.classList.toggle("hidden", !isSenior);
+  document.getElementById("stream-group")?.classList.toggle("hidden", !isSenior);
+  const streamSelect = document.getElementById("std-stream");
+  if (streamSelect) streamSelect.value = "";
+};
+
+window.submitStudentRegistration = function (isFreeDirect = false) {
+  const feeEnabled = !isFreeDirect && isRegistrationFeeEnabled();
+  const payMode = feeEnabled ? document.getElementById("payment-mode")?.value || "online" : "free";
+  const utrInput = feeEnabled ? (document.getElementById("std-utr")?.value || "").trim() : "FREE_REG";
+
+  if (feeEnabled && payMode === "online" && (!utrInput || utrInput.length < 6)) {
     alert("❌ Error: Online payment selected! Please enter a valid UTR / Transaction Reference Number.");
     return;
   }
@@ -466,11 +430,6 @@ window.submitStudentRegistration = function () {
   const classVal = document.getElementById("std-class")?.value || "";
   const isSenior = extractClassNumber(classVal) >= 11;
   const streamVal = isSenior ? (document.getElementById("std-stream")?.value || "").trim() : "";
-
-  if (isSenior && !streamVal) {
-    alert("⚠️ Please select Academic Stream (Maths or Biology) first!");
-    return;
-  }
 
   const payload = {
     orgCode: (document.getElementById("org-code")?.value || "").trim().toUpperCase(),
@@ -502,212 +461,146 @@ window.submitStudentRegistration = function () {
     .catch(() => alert("❌ Network error while submitting registration."));
 };
 
-window.verifyStudentLoginAndStartExam = function () {
-  const orgCode = (document.getElementById("login-org-code")?.value || "").trim().toUpperCase();
-  const roll = (document.getElementById("login-roll")?.value || "").trim();
-  const password = (document.getElementById("login-password")?.value || "").trim();
-  if (!orgCode || !roll || !password) {
-    alert("⚠️ Enter all credentials.");
-    return;
-  }
-
-  fetch(`${SERVER_URL}/api/student/login`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ orgCode: orgCode, rollNumber: roll, password: password })
-  })
-    .then(res => res.json())
-    .then(data => {
-      if (data && data.status === "success") {
-        studentSessionData = data.student;
-
-        if (studentSessionData?.examMode && String(studentSessionData.examMode).toLowerCase() === "offline") {
-          alert("❌ Access Denied: Your school has selected OFFLINE mode for examinations.");
-          return;
-        }
-
-        updateExamMetaDisplays();
-        document.getElementById("student-auth-box")?.classList.add("hidden");
-        document.getElementById("exam-instructions-modal")?.classList.remove("hidden");
-      } else {
-        alert("❌ Login Failed: " + (data?.message || "Invalid credentials"));
-      }
-    })
-    .catch(() => alert("❌ Network error while logging in."));
-};
-
-window.proceedToActualExamPaper = function () {
-  const agreeCheck = document.getElementById("agree-instructions");
-  if (!agreeCheck?.checked) {
-    alert("⚠️ Please check the box to confirm exam rules.");
-    return;
-  }
-
-  isAutoSubmittingExam = false;
-  isSubmittingExam = false;
-  document.getElementById("exam-instructions-modal")?.classList.add("hidden");
-  document.getElementById("active-exam-container")?.classList.remove("hidden");
-
-  const clsText = studentSessionData?.studentClass ? `Class ${studentSessionData.studentClass}` : "";
-  const streamText = studentSessionData?.stream ? ` (${studentSessionData.stream})` : "";
-  const displayName = formatTitleCase(studentSessionData?.studentName || "");
-  const infoEl = document.getElementById("exam-student-info");
-  if (infoEl) {
-    infoEl.textContent = `Student: ${displayName} | ${clsText}${streamText}`;
-  }
-
-  loadExamQuestionsForClass();
-  startExamTimer(getExamDurationMinutes() * 60);
-};
-
-function loadExamQuestionsForClass() {
-  const limitCount = getConfiguredQuestionLimit();
-  const params = new URLSearchParams();
-  if (studentSessionData?.studentClass) params.set("studentClass", studentSessionData.studentClass);
-  if (studentSessionData?.stream) params.set("stream", studentSessionData.stream);
-
-  const sessionToken = studentSessionData?.sessionToken || "";
-  const url = `${SERVER_URL}/api/student/questions${params.toString() ? `?${params.toString()}` : ""}`;
-
-  fetch(url, {
-    headers: sessionToken ? { "X-Student-Token": sessionToken } : {}
-  })
-    .then(res => res.json())
-    .then(data => {
-      const qContainer = document.getElementById("exam-questions-list");
-      if (!qContainer) return;
-      if (data && data.status === "success" && Array.isArray(data.questions)) {
-        const matched = filterQuestionsForStudent(data.questions, studentSessionData);
-        currentExamQuestions = matched.slice(0, limitCount);
-        updateExamMetaDisplays(currentExamQuestions.length);
-
-        qContainer.innerHTML = "";
-        if (!currentExamQuestions.length) {
-          qContainer.innerHTML = `<p style="color:#f87171; text-align:center; padding:16px;">No questions available for your class/stream yet.</p>`;
-          return;
-        }
-
-        currentExamQuestions.forEach((q, idx) => {
-          const qId = escapeHtml(q.id);
-          const subBadge = q.subject ? ` <span style="font-size:11px; color:#0284c7;">[${escapeHtml(normalizeSubjectLabel(q.subject))}]</span>` : "";
-          qContainer.innerHTML += `
-            <div style="background: #ffffff; border: 1px solid #ccc; padding: 15px; border-radius: 8px; margin-bottom: 12px; color: #333;">
-              <p style="color: #1e3c72; font-weight: bold; margin-bottom: 8px;">Q${idx + 1}.${subBadge} ${escapeHtml(q.questionText || q.question || "")}</p>
-              <div style="display: flex; flex-direction: column; gap: 6px;">
-                <label><input type="radio" name="q_${qId}" value="A"> A) ${escapeHtml(q.optionA)}</label>
-                <label><input type="radio" name="q_${qId}" value="B"> B) ${escapeHtml(q.optionB)}</label>
-                <label><input type="radio" name="q_${qId}" value="C"> C) ${escapeHtml(q.optionC)}</label>
-                <label><input type="radio" name="q_${qId}" value="D"> D) ${escapeHtml(q.optionD)}</label>
-              </div>
-            </div>
-          `;
-        });
-      }
-    })
-    .catch(() => {});
+/* ---------------- PHOTO CHANGE LIMIT (MAX 2 TIMES) ---------------- */
+function getPhotoMetaKey(orgCode, rollNumber) {
+  return `nvmso_photo_meta_${String(orgCode || "").trim().toUpperCase()}_${String(rollNumber || "").trim()}`;
 }
 
-function startExamTimer(durationSeconds) {
-  if (examTimerInterval) clearInterval(examTimerInterval);
-  let timer = durationSeconds;
-  const timerDisplay = document.getElementById("exam-timer-display");
+function readLocalPhotoMeta(orgCode, rollNumber) {
+  try {
+    const raw = localStorage.getItem(getPhotoMetaKey(orgCode, rollNumber));
+    if (!raw) return { photo: "", changes: 0 };
+    const parsed = JSON.parse(raw);
+    return {
+      photo: isSafeImageSrc(parsed?.photo) ? parsed.photo : "",
+      changes: Math.max(0, Math.min(MAX_PHOTO_CHANGES, Number(parsed?.changes) || 0))
+    };
+  } catch (_) {
+    return { photo: "", changes: 0 };
+  }
+}
 
-  const renderCountdown = sec => {
-    const safeSec = Math.max(0, sec);
-    const m = Math.floor(safeSec / 60);
-    const s = safeSec % 60;
-    if (timerDisplay) {
-      timerDisplay.textContent = `⏱️ Time Left: ${m}:${s < 10 ? "0" : ""}${s}`;
-      timerDisplay.style.color = safeSec <= 120 ? "#f87171" : "#facc15";
+function writeLocalPhotoMeta(orgCode, rollNumber, photo, changes) {
+  if (!orgCode || !rollNumber) return;
+  try {
+    localStorage.setItem(
+      getPhotoMetaKey(orgCode, rollNumber),
+      JSON.stringify({
+        photo: isSafeImageSrc(photo) ? photo : "",
+        changes: Math.max(0, Math.min(MAX_PHOTO_CHANGES, Number(changes) || 0))
+      })
+    );
+  } catch (_) {}
+}
+
+function syncPhotoUploadUI() {
+  const inputEl = document.getElementById("res-photo");
+  const wrap = document.getElementById("res-photo-preview-wrap");
+  const preview = document.getElementById("res-photo-preview");
+  const statusText = document.getElementById("res-photo-status-text");
+
+  const remaining = Math.max(0, MAX_PHOTO_CHANGES - photoChangeCount);
+  isPhotoLockedPermanently = photoChangeCount >= MAX_PHOTO_CHANGES;
+
+  if (uploadedPassportPhotoDataUrl && isSafeImageSrc(uploadedPassportPhotoDataUrl)) {
+    if (preview) preview.src = uploadedPassportPhotoDataUrl;
+    wrap?.classList.remove("hidden");
+    applyPassportPhotoToScorecard(uploadedPassportPhotoDataUrl);
+  }
+
+  if (inputEl) {
+    if (isPhotoLockedPermanently) {
+      inputEl.value = "";
+      inputEl.disabled = true;
+    } else {
+      inputEl.disabled = false;
     }
+  }
+
+  if (statusText) {
+    statusText.textContent = isPhotoLockedPermanently
+      ? "🔒 Photo limit reached (2/2 changes used — Locked)"
+      : `✅ Photo ready (${remaining} of ${MAX_PHOTO_CHANGES} changes remaining)`;
+  }
+}
+
+window.handleResultPhotoUpload = function (inputEl) {
+  const orgCode = (document.getElementById("res-org-code")?.value || lastResultPayload?.orgCode || "")
+    .trim()
+    .toUpperCase();
+  const roll = (document.getElementById("res-roll")?.value || lastResultPayload?.rollNumber || "").trim();
+
+  if (orgCode && roll) {
+    const localMeta = readLocalPhotoMeta(orgCode, roll);
+    photoChangeCount = Math.max(photoChangeCount, localMeta.changes);
+  }
+
+  if (photoChangeCount >= MAX_PHOTO_CHANGES) {
+    isPhotoLockedPermanently = true;
+    syncPhotoUploadUI();
+    alert("🔒 Aapki passport photo ki 2 baar change limit poori ho chuki hai. Ab nayi photo upload nahi ho sakti.");
+    if (inputEl) inputEl.value = "";
+    return;
+  }
+
+  const file = inputEl?.files?.[0];
+  if (!file) return;
+
+  if (file.size > 2 * 1024 * 1024) {
+    alert("⚠️ Photo size 2MB se kam rakhein.");
+    inputEl.value = "";
+    return;
+  }
+
+  const reader = new FileReader();
+  reader.onload = () => {
+    const dataUrl = String(reader.result || "");
+    if (!isSafeImageSrc(dataUrl)) {
+      alert("⚠️ Invalid image format.");
+      return;
+    }
+
+    photoChangeCount = Math.min(MAX_PHOTO_CHANGES, photoChangeCount + 1);
+    uploadedPassportPhotoDataUrl = dataUrl;
+
+    if (orgCode && roll) {
+      writeLocalPhotoMeta(orgCode, roll, uploadedPassportPhotoDataUrl, photoChangeCount);
+    }
+
+    syncPhotoUploadUI();
   };
-
-  renderCountdown(timer);
-
-  examTimerInterval = setInterval(() => {
-    timer--;
-    renderCountdown(timer);
-    if (timer <= 0) {
-      clearInterval(examTimerInterval);
-      if (!isAutoSubmittingExam && !isSubmittingExam) {
-        isAutoSubmittingExam = true;
-        alert("⏰ Time limit khatam ho gayi hai! Aapka paper automatically submit kiya ja raha hai.");
-        window.submitExamAnswers(true);
-      }
-    }
-  }, 1000);
-}
-
-window.submitExamAnswers = function (isAutoSubmit = false) {
-  if (isSubmittingExam) return;
-  if (!isAutoSubmit && !isAutoSubmittingExam) {
-    if (!confirm("Are you sure you want to submit your exam answers?")) return;
-  }
-  if (examTimerInterval) {
-    clearInterval(examTimerInterval);
-    examTimerInterval = null;
-  }
-
-  isSubmittingExam = true;
-  const submitBtn = document.getElementById("btn-submit-exam");
-  if (submitBtn) {
-    submitBtn.disabled = true;
-    submitBtn.textContent = isAutoSubmit ? "⏳ Auto-Submitting..." : "⏳ Submitting...";
-  }
-
-  const answers = {};
-  currentExamQuestions.forEach(q => {
-    const sel = document.querySelector(`input[name="q_${q.id}"]:checked`);
-    answers[q.id] = sel ? sel.value : "";
-  });
-
-  const sessionToken = studentSessionData?.sessionToken || "";
-
-  fetch(`${SERVER_URL}/api/student/submit_exam`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...(sessionToken ? { "X-Student-Token": sessionToken } : {})
-    },
-    body: JSON.stringify({
-      studentId: studentSessionData?.studentId,
-      sessionToken: sessionToken,
-      answers: answers,
-      totalQuestions: currentExamQuestions.length || getConfiguredQuestionLimit(),
-      autoSubmitted: !!isAutoSubmit
-    })
-  })
-    .then(res => res.json())
-    .then(data => {
-      if (data && data.status === "success") {
-        alert(isAutoSubmit ? "⏰ Time over! Exam auto-submitted successfully." : "✅ Exam Submitted Successfully!");
-        location.reload();
-      } else {
-        isSubmittingExam = false;
-        isAutoSubmittingExam = false;
-        alert("❌ Error: " + (data?.message || "Failed to submit exam"));
-        if (submitBtn) {
-          submitBtn.disabled = false;
-          submitBtn.textContent = "📤 Submit Final Exam Answers";
-        }
-      }
-    })
-    .catch(() => {
-      isSubmittingExam = false;
-      isAutoSubmittingExam = false;
-      alert("❌ Network error while submitting exam.");
-      if (submitBtn) {
-        submitBtn.disabled = false;
-        submitBtn.textContent = "📤 Submit Final Exam Answers";
-      }
-    });
+  reader.readAsDataURL(file);
 };
+
+function applyPassportPhotoToScorecard(photoSrc) {
+  const img = document.getElementById("scorecard-student-photo");
+  const placeholder = document.getElementById("scorecard-photo-placeholder");
+  const src = String(photoSrc || uploadedPassportPhotoDataUrl || "").trim();
+  if (img && placeholder) {
+    if (src && isSafeImageSrc(src)) {
+      img.src = src;
+      img.classList.remove("hidden");
+      placeholder.classList.add("hidden");
+    } else {
+      img.removeAttribute("src");
+      img.classList.add("hidden");
+      placeholder.classList.remove("hidden");
+    }
+  }
+}
 
 function renderSubjectWiseScorecard(resData) {
   const detailsEl = document.getElementById("scorecard-candidate-details");
   const tbodyEl = document.getElementById("scorecard-subject-tbody");
   const tfootEl = document.getElementById("scorecard-subject-tfoot");
   const summaryEl = document.getElementById("scorecard-final-summary");
+  const dateEl = document.getElementById("scorecard-declaration-date");
+
+  const wm = document.getElementById("cert-watermark-logo");
+  if (wm && resData.logoUrl && isSafeImageSrc(resData.logoUrl)) {
+    wm.style.display = "";
+    wm.src = resData.logoUrl;
+  }
 
   const maxMarks = Number(resData.totalMarks || resData.totalQuestions || getConfiguredQuestionLimit() || 30);
   const scoreVal = Number(resData.score ?? 0);
@@ -725,24 +618,36 @@ function renderSubjectWiseScorecard(resData) {
     detailsEl.innerHTML = `
       <table style="width:100%; border-collapse:collapse; font-size:12px;">
         <tr>
-          <td style="padding:5px 8px; border:1px solid #cbd5e1; background:#f8fafc; font-weight:700; width:22%;">Candidate Name</td>
-          <td style="padding:5px 8px; border:1px solid #cbd5e1; width:28%; font-weight:700;">${escapeHtml(formattedCandidateName)}</td>
-          <td style="padding:5px 8px; border:1px solid #cbd5e1; background:#f8fafc; font-weight:700; width:22%;">Roll Number</td>
-          <td style="padding:5px 8px; border:1px solid #cbd5e1; width:28%;">${escapeHtml(resData.rollNumber || "-")}</td>
+          <td style="padding:6px 8px; border:1px solid #cbd5e1; background:#f8fafc; font-weight:700; width:26%;">Candidate Name</td>
+          <td style="padding:6px 8px; border:1px solid #cbd5e1; font-weight:700;">${escapeHtml(formattedCandidateName)}</td>
+          <td style="padding:6px 8px; border:1px solid #cbd5e1; background:#f8fafc; font-weight:700; width:24%;">Roll Number</td>
+          <td style="padding:6px 8px; border:1px solid #cbd5e1;">${escapeHtml(resData.rollNumber || "-")}</td>
         </tr>
         <tr>
-          <td style="padding:5px 8px; border:1px solid #cbd5e1; background:#f8fafc; font-weight:700;">Class &amp; Stream</td>
-          <td style="padding:5px 8px; border:1px solid #cbd5e1;">Class ${escapeHtml(resData.studentClass || "-")}${streamLabel}</td>
-          <td style="padding:5px 8px; border:1px solid #cbd5e1; background:#f8fafc; font-weight:700;">School Code</td>
-          <td style="padding:5px 8px; border:1px solid #cbd5e1;">${escapeHtml(resData.orgCode || "-")}</td>
+          <td style="padding:6px 8px; border:1px solid #cbd5e1; background:#f8fafc; font-weight:700;">Class &amp; Stream</td>
+          <td style="padding:6px 8px; border:1px solid #cbd5e1;">Class ${escapeHtml(resData.studentClass || "-")}${streamLabel}</td>
+          <td style="padding:6px 8px; border:1px solid #cbd5e1; background:#f8fafc; font-weight:700;">School Code</td>
+          <td style="padding:6px 8px; border:1px solid #cbd5e1;">${escapeHtml(resData.orgCode || "-")}</td>
         </tr>
         <tr>
-          <td style="padding:5px 8px; border:1px solid #cbd5e1; background:#f8fafc; font-weight:700;">School Name</td>
-          <td colspan="3" style="padding:5px 8px; border:1px solid #cbd5e1;">${escapeHtml(resData.schoolName || resData.orgCode || "-")}</td>
+          <td style="padding:6px 8px; border:1px solid #cbd5e1; background:#f8fafc; font-weight:700;">School Name</td>
+          <td colspan="3" style="padding:6px 8px; border:1px solid #cbd5e1;">${escapeHtml(resData.schoolName || resData.orgCode || "-")}</td>
         </tr>
       </table>
     `;
   }
+
+  const localMeta = readLocalPhotoMeta(resData.orgCode, resData.rollNumber);
+  const serverPhoto = resData.photoUrl || resData.studentPhoto || "";
+  const serverChanges = Number(resData.photoChangeCount ?? resData.photoChanges ?? 0);
+
+  photoChangeCount = Math.max(0, Math.min(MAX_PHOTO_CHANGES, Math.max(serverChanges, localMeta.changes)));
+  uploadedPassportPhotoDataUrl = (isSafeImageSrc(serverPhoto) && serverPhoto) || localMeta.photo || "";
+
+  if (uploadedPassportPhotoDataUrl) {
+    writeLocalPhotoMeta(resData.orgCode, resData.rollNumber, uploadedPassportPhotoDataUrl, photoChangeCount);
+  }
+  syncPhotoUploadUI();
 
   const rawBreakdown = Array.isArray(resData.subjectBreakdown)
     ? resData.subjectBreakdown
@@ -750,19 +655,14 @@ function renderSubjectWiseScorecard(resData) {
     ? Object.entries(resData.subjectBreakdown).map(([subject, stats]) => ({ subject, ...(stats || {}) }))
     : [];
 
-  // Sort subjects: Science first, then Mathematics, then remaining subjects
   const breakdown = [...rawBreakdown].sort((a, b) => {
     const subA = normalizeSubjectLabel(a.subject || a.name || "Subject");
     const subB = normalizeSubjectLabel(b.subject || b.name || "Subject");
     const prioA = getSubjectSortPriority(subA);
     const prioB = getSubjectSortPriority(subB);
-    if (prioA !== prioB) return prioA - prioB;
-    return subA.localeCompare(subB);
+    return prioA !== prioB ? prioA - prioB : subA.localeCompare(subB);
   });
 
-  let sumQs = 0;
-  let sumRight = 0;
-  let sumWrong = 0;
   let sumObtained = 0;
   let sumMax = 0;
 
@@ -771,121 +671,134 @@ function renderSubjectWiseScorecard(resData) {
       tbodyEl.innerHTML = breakdown
         .map(row => {
           const subName = normalizeSubjectLabel(row.subject || row.name || "Subject");
-          const qCount = Number(row.totalQuestions ?? row.questions ?? 0);
-          const rightCount = Number(row.right ?? row.correct ?? 0);
-          const wrongCount = Number(row.wrong ?? row.incorrect ?? 0);
           const obtained = Number(row.obtainedMarks ?? row.score ?? row.marks ?? 0);
-          const rowMax = Number(row.maxMarks ?? row.totalMarks ?? qCount ?? 0);
-
-          sumQs += qCount;
-          sumRight += rightCount;
-          sumWrong += wrongCount;
+          const rowMax = Number(row.maxMarks ?? row.totalMarks ?? row.totalQuestions ?? row.questions ?? 0);
+          const rankRaw = row.subjectRank ?? row.rank ?? row.classSubjectRank ?? "";
           sumObtained += obtained;
           sumMax += rowMax;
 
           return `
             <tr>
-              <td style="border:1px solid #cbd5e1; padding:7px 8px; text-align:left; font-weight:700;">${escapeHtml(subName)}</td>
-              <td style="border:1px solid #cbd5e1; padding:7px 8px;">${escapeHtml(qCount)}</td>
-              <td style="border:1px solid #cbd5e1; padding:7px 8px; color:#15803d; font-weight:700;">${escapeHtml(rightCount)}</td>
-              <td style="border:1px solid #cbd5e1; padding:7px 8px; color:#b91c1c; font-weight:700;">${escapeHtml(wrongCount)}</td>
-              <td style="border:1px solid #cbd5e1; padding:7px 8px; font-weight:700;">${escapeHtml(obtained)}</td>
-              <td style="border:1px solid #cbd5e1; padding:7px 8px;">${escapeHtml(rowMax)}</td>
+              <td class="col-left" style="font-weight:700;">${escapeHtml(subName)}</td>
+              <td>${escapeHtml(rowMax)}</td>
+              <td style="font-weight:800;">${escapeHtml(obtained)}</td>
+              <td>${escapeHtml(numberToWords(obtained))}</td>
+              <td style="font-weight:800;">${escapeHtml(rankRaw ? formatOrdinalRank(rankRaw) : "-")}</td>
             </tr>
           `;
         })
         .join("");
     } else {
-      const subName = "Overall Examination";
-      sumQs = Number(resData.totalQuestions || maxMarks);
-      sumRight = Number(resData.correctCount ?? "-");
-      sumWrong = Number(resData.wrongCount ?? "-");
       sumObtained = scoreVal;
       sumMax = maxMarks;
-
       tbodyEl.innerHTML = `
         <tr>
-          <td style="border:1px solid #cbd5e1; padding:7px 8px; text-align:left; font-weight:700;">${escapeHtml(subName)}</td>
-          <td style="border:1px solid #cbd5e1; padding:7px 8px;">${escapeHtml(sumQs)}</td>
-          <td style="border:1px solid #cbd5e1; padding:7px 8px; color:#15803d; font-weight:700;">${escapeHtml(sumRight)}</td>
-          <td style="border:1px solid #cbd5e1; padding:7px 8px; color:#b91c1c; font-weight:700;">${escapeHtml(sumWrong)}</td>
-          <td style="border:1px solid #cbd5e1; padding:7px 8px; font-weight:700;">${escapeHtml(sumObtained)}</td>
-          <td style="border:1px solid #cbd5e1; padding:7px 8px;">${escapeHtml(sumMax)}</td>
+          <td class="col-left" style="font-weight:700;">Overall Examination</td>
+          <td>${escapeHtml(sumMax)}</td>
+          <td style="font-weight:800;">${escapeHtml(sumObtained)}</td>
+          <td>${escapeHtml(numberToWords(sumObtained))}</td>
+          <td style="font-weight:800;">${escapeHtml(resData.rank ? formatOrdinalRank(resData.rank) : "-")}</td>
         </tr>
       `;
     }
   }
 
+  const footObtained = breakdown.length ? sumObtained : scoreVal;
+  const footMax = breakdown.length && sumMax > 0 ? sumMax : maxMarks;
+  const overallRank = resData.overallRank ?? resData.rank ?? "";
+
   if (tfootEl) {
-    const footObtained = breakdown.length ? sumObtained : scoreVal;
-    const footMax = breakdown.length && sumMax > 0 ? sumMax : maxMarks;
     tfootEl.innerHTML = `
       <tr style="background:#e2e8f0; font-weight:800; color:#0f172a;">
-        <td style="border:1px solid #0f172a; padding:8px; text-align:left;">GRAND TOTAL</td>
-        <td style="border:1px solid #0f172a; padding:8px;">${escapeHtml(sumQs || footMax)}</td>
-        <td style="border:1px solid #0f172a; padding:8px; color:#15803d;">${escapeHtml(breakdown.length ? sumRight : "-")}</td>
-        <td style="border:1px solid #0f172a; padding:8px; color:#b91c1c;">${escapeHtml(breakdown.length ? sumWrong : "-")}</td>
-        <td style="border:1px solid #0f172a; padding:8px;">${escapeHtml(footObtained)}</td>
-        <td style="border:1px solid #0f172a; padding:8px;">${escapeHtml(footMax)}</td>
+        <td class="col-left">GRAND TOTAL</td>
+        <td>${escapeHtml(footMax)}</td>
+        <td>${escapeHtml(footObtained)}</td>
+        <td>${escapeHtml(numberToWords(footObtained))}</td>
+        <td>${escapeHtml(overallRank ? formatOrdinalRank(overallRank) : "-")}</td>
       </tr>
     `;
   }
 
   if (summaryEl) {
     summaryEl.innerHTML = `
-      <div style="font-size:13px;">
-        <strong>Total Marks Obtained:</strong>
-        <span style="font-size:15px; font-weight:800; color:#0f172a;">${escapeHtml(scoreVal)} / ${escapeHtml(maxMarks)}</span>
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; border-bottom:1px solid #cbd5e1; padding-bottom:8px; margin-bottom:8px; font-size:14px; font-weight:800;">
+        <span>Total Marks Obtained: ${escapeHtml(scoreVal)} / ${escapeHtml(maxMarks)}</span>
+        <span style="background:#0f172a; color:#facc15; padding:5px 12px; border-radius:4px;">PERCENTAGE: ${escapeHtml(pctVal)}%</span>
       </div>
-      <div style="font-size:14px; background:#0f172a; color:#facc15; padding:6px 14px; border-radius:4px; font-weight:800;">
-        PERCENTAGE: ${escapeHtml(pctVal)}%
+      <div style="font-size:12.5px; font-weight:700; color:#1e293b;">
+        Marks Obtained in Words: ${escapeHtml(numberToWords(scoreVal))}
       </div>
     `;
   }
+
+  if (dateEl) {
+    const declDate = resData.resultDeclarationDate || portalConfigData.resultDeclarationDate || "29 December 2026";
+    dateEl.textContent = `Result Declaration Date: ${declDate}`;
+  }
+}
+
+function logCertificateDownload(resData, amountPaid, mode, utrRef, photoData) {
+  fetch(`${SERVER_URL}/api/certificate/log`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      studentId: resData?.studentId || resData?.id || "",
+      studentName: resData?.studentName || "",
+      rollNumber: resData?.rollNumber || "",
+      orgCode: resData?.orgCode || "",
+      mode,
+      amount: Number(amountPaid) || 0,
+      utrNumber: utrRef || "",
+      photoData: photoData || "",
+      photoChangeCount: photoChangeCount
+    })
+  }).catch(() => {});
 }
 
 window.printStudentScorecard = function () {
   const sheet = document.getElementById("official-scorecard-sheet");
-  if (!sheet) return;
-  const win = window.open("", "_blank", "width=820,height=700");
-  if (!win) {
-    window.print();
+  if (!sheet || !lastResultPayload) return;
+
+  const activePhoto = uploadedPassportPhotoDataUrl || lastResultPayload?.photoUrl || "";
+  if (!activePhoto || !isSafeImageSrc(activePhoto)) {
+    alert("⚠️ Certificate print/download karne se pehle apni passport size photo upload karein.");
     return;
   }
-  win.document.write(`
-    <!DOCTYPE html>
-    <html>
-    <head>
-      <title>NVMSO 2026 Result Scorecard</title>
-      <style>
-        body { font-family: Arial, sans-serif; padding: 24px; color: #0f172a; }
-        table { width: 100%; border-collapse: collapse; }
-      </style>
-    </head>
-    <body>${sheet.outerHTML}</body>
-    </html>
-  `);
-  win.document.close();
-  win.focus();
-  setTimeout(() => {
-    win.print();
-    win.close();
-  }, 200);
+
+  let amountPaid = 0;
+  let mode = "FREE";
+  let utrRef = "";
+
+  if (isCertificateFeeEnabled()) {
+    const fee = getCertificateFeeAmount();
+    if (fee > 0) {
+      utrRef = (prompt(`Certificate print fee ₹${fee} hai. UTR / Payment Ref enter karein:`) || "").trim();
+      if (utrRef.length < 4) {
+        alert("⚠️ Valid UTR / payment reference ke bina paid certificate print nahi hoga.");
+        return;
+      }
+      amountPaid = fee;
+      mode = "PAID";
+    }
+  }
+
+  writeLocalPhotoMeta(lastResultPayload.orgCode, lastResultPayload.rollNumber, activePhoto, photoChangeCount);
+  syncPhotoUploadUI();
+  logCertificateDownload(lastResultPayload, amountPaid, mode, utrRef, activePhoto);
+  window.print();
 };
 
 function showResultError(msg) {
   const scorecardBox = document.getElementById("student-scorecard-box");
   const officialSheet = document.getElementById("official-scorecard-sheet");
   if (!scorecardBox) return;
-
-  scorecardBox.style.display = "block";
-  if (officialSheet) officialSheet.classList.add("hidden");
-
+  scorecardBox.classList.remove("hidden");
+  officialSheet?.classList.add("hidden");
   let errEl = document.getElementById("result-error-msg");
   if (!errEl) {
     errEl = document.createElement("p");
     errEl.id = "result-error-msg";
-    errEl.style.cssText = "color: #f87171; text-align: center; padding: 20px; font-weight: 700;";
+    errEl.style.cssText = "color:#dc2626; text-align:center; padding:18px; font-weight:700;";
     scorecardBox.prepend(errEl);
   }
   errEl.classList.remove("hidden");
@@ -895,10 +808,6 @@ function showResultError(msg) {
 window.fetchStudentResult = function () {
   const orgCode = (document.getElementById("res-org-code")?.value || "").trim().toUpperCase();
   const roll = (document.getElementById("res-roll")?.value || "").trim();
-  const scorecardBox = document.getElementById("student-scorecard-box");
-  const officialSheet = document.getElementById("official-scorecard-sheet");
-  const errEl = document.getElementById("result-error-msg");
-
   if (!orgCode || !roll) {
     alert("Enter School Code and Roll No.");
     return;
@@ -907,64 +816,193 @@ window.fetchStudentResult = function () {
   fetch(`${SERVER_URL}/api/student/result`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ orgCode: orgCode, rollNumber: roll })
+    body: JSON.stringify({ orgCode, rollNumber: roll })
   })
     .then(res => res.json())
     .then(data => {
-      if (!scorecardBox) return;
       if (data && data.status === "success" && data.result) {
-        const res = data.result;
-        const hasAttempted =
-          res.examSubmitted === true ||
-          res.examCompleted === true ||
-          res.isExamSubmitted === true ||
-          String(res.examStatus || "").toLowerCase() === "completed" ||
-          String(res.examStatus || "").toLowerCase() === "submitted" ||
-          Number(res.attemptedQuestions || 0) > 0 ||
-          Number(res.correctCount || 0) > 0 ||
-          Number(res.wrongCount || 0) > 0 ||
-          (Array.isArray(res.subjectBreakdown) &&
-            res.subjectBreakdown.some(s => Number(s.right || s.correct || s.wrong || s.incorrect || 0) > 0)) ||
-          (res.subjectBreakdown &&
-            !Array.isArray(res.subjectBreakdown) &&
-            typeof res.subjectBreakdown === "object" &&
-            Object.values(res.subjectBreakdown).some(s => Number(s?.right || s?.correct || s?.wrong || s?.incorrect || 0) > 0));
-
-        if (!hasAttempted) {
-          showResultError("Exam not attempted yet. Result is only declared after completing the examination.");
-          return;
-        }
-
-        if (errEl) errEl.classList.add("hidden");
-        scorecardBox.style.display = "block";
-        if (officialSheet) officialSheet.classList.remove("hidden");
-        renderSubjectWiseScorecard(res);
+        lastResultPayload = data.result;
+        document.getElementById("result-error-msg")?.classList.add("hidden");
+        document.getElementById("student-scorecard-box")?.classList.remove("hidden");
+        document.getElementById("official-scorecard-sheet")?.classList.remove("hidden");
+        renderSubjectWiseScorecard(data.result);
       } else {
         showResultError(data?.message || "Result not found");
       }
     })
+    .catch(() => showResultError("Network error while fetching result."));
+};
+
+window.verifyStudentLoginAndStartExam = function () {
+  const orgCode = (document.getElementById("login-org-code")?.value || "").trim().toUpperCase();
+  const password = (document.getElementById("login-password")?.value || "").trim();
+  if (!orgCode || !password) {
+    alert("⚠️ Enter School Organizer Code and Password.");
+    return;
+  }
+
+  const extractedRoll = (password.match(/(\d+)$/) || [])[1] || "";
+
+  fetch(`${SERVER_URL}/api/student/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ orgCode, rollNumber: extractedRoll, password })
+  })
+    .then(res => res.json())
+    .then(data => {
+      if (data && data.status === "success") {
+        studentSessionData = data.student;
+
+        if (studentSessionData?.examMode && String(studentSessionData.examMode).toLowerCase() === "offline") {
+          alert("❌ Access Denied: Your school has selected OFFLINE mode for examinations.");
+          return;
+        }
+
+        const scheduledDate = normalizeExamDateStr(studentSessionData);
+        const todayIST = getTodayISTDateStr();
+        if (scheduledDate && scheduledDate !== todayIST) {
+          alert(`❌ Aaj exam scheduled nahi hai. Scheduled Date: ${scheduledDate} (Aaj IST: ${todayIST})`);
+          return;
+        }
+
+        updateExamMetaDisplays();
+        document.getElementById("student-auth-box")?.classList.add("hidden");
+        document.getElementById("exam-instructions-modal")?.classList.remove("hidden");
+      } else {
+        alert("❌ Login Failed: " + (data?.message || "Invalid credentials"));
+      }
+    })
+    .catch(() => alert("❌ Network error while logging in."));
+};
+
+window.proceedToActualExamPaper = function () {
+  if (!document.getElementById("agree-instructions")?.checked) {
+    alert("⚠️ Please check the box to confirm exam rules.");
+    return;
+  }
+  isAutoSubmittingExam = false;
+  isSubmittingExam = false;
+  document.getElementById("exam-instructions-modal")?.classList.add("hidden");
+  document.getElementById("active-exam-container")?.classList.remove("hidden");
+
+  const clsText = studentSessionData?.studentClass ? `Class ${studentSessionData.studentClass}` : "";
+  const streamText = studentSessionData?.stream ? ` (${studentSessionData.stream})` : "";
+  const displayName = formatTitleCase(studentSessionData?.studentName || "");
+  const infoEl = document.getElementById("exam-student-info");
+  if (infoEl) infoEl.textContent = `Student: ${displayName} | ${clsText}${streamText}`;
+
+  loadExamQuestionsForClass();
+  startExamTimer(getExamDurationMinutes() * 60);
+};
+
+function loadExamQuestionsForClass() {
+  const limitCount = getConfiguredQuestionLimit();
+  const params = new URLSearchParams();
+  if (studentSessionData?.studentClass) params.set("studentClass", studentSessionData.studentClass);
+  if (studentSessionData?.stream) params.set("stream", studentSessionData.stream);
+
+  fetch(`${SERVER_URL}/api/student/questions${params.toString() ? `?${params.toString()}` : ""}`, {
+    headers: studentSessionData?.sessionToken ? { "X-Student-Token": studentSessionData.sessionToken } : {}
+  })
+    .then(res => res.json())
+    .then(data => {
+      const qContainer = document.getElementById("exam-questions-list");
+      if (!qContainer) return;
+      if (data && data.status === "success" && Array.isArray(data.questions)) {
+        const clsNum = extractClassNumber(studentSessionData?.studentClass);
+        const streamRaw = String(studentSessionData?.stream || "").toLowerCase();
+        const filtered = data.questions.filter(q => {
+          const qCls = extractClassNumber(q.classGroup || q.studentClass || q.class || "");
+          if (clsNum >= 1 && clsNum <= 10) return qCls === clsNum;
+          const qSub = normalizeSubjectLabel(q.subject || "").toLowerCase();
+          const pool = streamRaw.includes("bio") ? SENIOR_BIO_SUBJECTS : SENIOR_MATHS_SUBJECTS;
+          return qCls === clsNum || pool.map(x => x.toLowerCase()).includes(qSub);
+        });
+        currentExamQuestions = filtered.slice(0, limitCount);
+        updateExamMetaDisplays(currentExamQuestions.length);
+
+        qContainer.innerHTML = currentExamQuestions
+          .map((q, idx) => {
+            const cleanQuestionText = String(q.questionText || q.question || "").replace(/^\[[^\]]+\]\s*/g, "");
+            return `
+              <div style="background:#ffffff; border:1px solid #cbd5e1; padding:14px; border-radius:8px; margin-bottom:12px; color:#0f172a;">
+                <p style="font-weight:700; margin-bottom:8px; color:#1e3a8a;">Q${idx + 1}. ${escapeHtml(cleanQuestionText)}</p>
+                <label><input type="radio" name="q_${escapeHtml(q.id)}" value="A"> A) ${escapeHtml(q.optionA)}</label><br>
+                <label><input type="radio" name="q_${escapeHtml(q.id)}" value="B"> B) ${escapeHtml(q.optionB)}</label><br>
+                <label><input type="radio" name="q_${escapeHtml(q.id)}" value="C"> C) ${escapeHtml(q.optionC)}</label><br>
+                <label><input type="radio" name="q_${escapeHtml(q.id)}" value="D"> D) ${escapeHtml(q.optionD)}</label>
+              </div>
+            `;
+          })
+          .join("");
+      }
+    })
+    .catch(() => {});
+}
+
+function startExamTimer(durationSeconds) {
+  if (examTimerInterval) clearInterval(examTimerInterval);
+  let timer = durationSeconds;
+  const display = document.getElementById("exam-timer-display");
+  const render = sec => {
+    const m = Math.floor(Math.max(0, sec) / 60);
+    const s = Math.max(0, sec) % 60;
+    if (display) display.textContent = `⏱️ Time Left: ${m}:${s < 10 ? "0" : ""}${s}`;
+  };
+  render(timer);
+  examTimerInterval = setInterval(() => {
+    timer--;
+    render(timer);
+    if (timer <= 0) {
+      clearInterval(examTimerInterval);
+      if (!isAutoSubmittingExam && !isSubmittingExam) {
+        isAutoSubmittingExam = true;
+        window.submitExamAnswers(true);
+      }
+    }
+  }, 1000);
+}
+
+window.submitExamAnswers = function (isAutoSubmit = false) {
+  if (isSubmittingExam) return;
+  if (!isAutoSubmit && !confirm("Are you sure you want to submit your exam answers?")) return;
+  if (examTimerInterval) clearInterval(examTimerInterval);
+  isSubmittingExam = true;
+
+  const answers = {};
+  currentExamQuestions.forEach(q => {
+    const sel = document.querySelector(`input[name="q_${q.id}"]:checked`);
+    answers[q.id] = sel ? sel.value : "";
+  });
+
+  fetch(`${SERVER_URL}/api/student/submit_exam`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...(studentSessionData?.sessionToken ? { "X-Student-Token": studentSessionData.sessionToken } : {})
+    },
+    body: JSON.stringify({
+      studentId: studentSessionData?.studentId,
+      sessionToken: studentSessionData?.sessionToken || "",
+      answers,
+      totalQuestions: currentExamQuestions.length || getConfiguredQuestionLimit(),
+      autoSubmitted: !!isAutoSubmit
+    })
+  })
+    .then(res => res.json())
+    .then(data => {
+      if (data && data.status === "success") {
+        alert("✅ Exam Submitted Successfully!");
+        location.reload();
+      } else {
+        isSubmittingExam = false;
+        isAutoSubmittingExam = false;
+        alert("❌ " + (data?.message || "Failed to submit exam"));
+      }
+    })
     .catch(() => {
-      showResultError("Network error while fetching result.");
+      isSubmittingExam = false;
+      isAutoSubmittingExam = false;
+      alert("❌ Network error while submitting exam.");
     });
-};
-
-window.handlePaymentModeChange = mode => {
-  const onlineSec = document.getElementById("online-payment-section");
-  if (onlineSec) {
-    onlineSec.style.display = mode === "online" && isOrganizerVerified ? "block" : "none";
-  }
-};
-
-window.handleClassChange = val => {
-  const isSenior = extractClassNumber(val) >= 11;
-  const streamContainer = document.getElementById("senior-stream-container");
-  const streamGroup = document.getElementById("stream-group");
-  const streamSelect = document.getElementById("std-stream");
-
-  streamContainer?.classList.toggle("hidden", !isSenior);
-  streamGroup?.classList.toggle("hidden", !isSenior);
-
-  if (streamSelect) {
-    streamSelect.value = "";
-  }
 };
