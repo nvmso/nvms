@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
   <title>NVMSO - Student Portal 2026</title>
-  <link rel="stylesheet" href="student.css?v=29">
+  <link rel="stylesheet" href="student.css?v=37">
   <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
 </head>
 <body>
@@ -16,12 +16,16 @@
 
   <!-- VIEW 1: REGISTRATION -->
   <div id="registration-view" class="hidden">
-    <form id="reg-form" onsubmit="event.preventDefault();">
+    <form id="reg-form" onsubmit="event.preventDefault();" autocomplete="off">
 
       <!-- STEP 1: INPUT DETAILS -->
       <div id="details-section">
-        <div style="background: rgba(245, 158, 11, 0.15); border: 1px solid #f59e0b; padding: 12px 15px; border-radius: 8px; margin-bottom: 15px; color: #fcd34d; font-size: 13px;">
+        <div class="notice-box">
           <strong>⚠️ Notice:</strong> Participation requires verified School Organizer Code. Password format is Mother's first 2 capital letters + Roll Number.
+        </div>
+
+        <div id="reg-fee-status-banner" class="fee-banner">
+          Registration Fee Status: Checking...
         </div>
 
         <div class="form-group">
@@ -30,7 +34,7 @@
         <div class="form-group">
           <label for="org-code">School Organizer Code:</label>
           <input type="text" id="org-code" placeholder="e.g. NVMS540" required oninput="fetchSchoolName(this.value)">
-          <span id="school-name-display" style="display:block; margin-top:5px; font-size:12px; font-weight:700;"></span>
+          <span id="school-name-display" class="school-name-note"></span>
         </div>
         <div class="form-group">
           <label for="std-name">Student Full Name:</label>
@@ -74,7 +78,7 @@
         <div id="senior-stream-container" class="hidden">
           <div class="form-group" id="stream-group">
             <label for="std-stream">Academic Stream (Class 11–12):</label>
-            <select id="std-stream" onchange="handleStreamChange(this.value)">
+            <select id="std-stream">
               <option value="">-- Select Stream --</option>
               <option value="Maths">Maths</option>
               <option value="Biology">Biology</option>
@@ -87,21 +91,21 @@
           <input type="tel" id="std-contact" maxlength="10" placeholder="Mobile number" autocomplete="tel" required>
         </div>
 
-        <button type="button" class="btn-submit" onclick="showReviewDetailsModal()">Review Details Before Payment ➡</button>
+        <button type="button" id="btn-review-details" class="btn-submit" onclick="showReviewDetailsModal()">Review Details ➡</button>
       </div>
 
-      <!-- STEP 2: REVIEW DETAILS MODAL / SCREEN -->
-      <div id="review-section" style="display:none; background: #0f172a; color: #fff; padding: 20px; border-radius: 8px; margin-bottom: 15px;">
-        <h3 style="color: #38bdf8; text-align: center; margin-bottom: 15px;">🔍 Please Verify Your Entered Details</h3>
-        <div id="review-content" style="font-size: 14px; line-height: 1.8; margin-bottom: 20px; background: #020617; padding: 15px; border-radius: 6px; border: 1px solid #334155;"></div>
-        <div style="display:flex; gap:10px;">
-          <button type="button" class="btn-submit" style="background:#475569; width:35%; margin-top:0;" onclick="backToEditDetails()">⬅ Edit Details</button>
-          <button type="button" class="btn-submit" style="background:#10b981; width:65%; margin-top:0;" onclick="proceedToPaymentFromReview()">Confirm &amp; Proceed to Payment ➡</button>
+      <!-- STEP 2: REVIEW DETAILS -->
+      <div id="review-section" class="review-box hidden">
+        <h3 class="review-title">🔍 Please Verify Your Entered Details</h3>
+        <div id="review-content" class="review-content"></div>
+        <div class="action-row">
+          <button type="button" class="btn-submit btn-secondary" onclick="backToEditDetails()">⬅ Edit Details</button>
+          <button type="button" id="btn-confirm-review" class="btn-submit btn-success" onclick="proceedToPaymentFromReview()">Confirm &amp; Proceed ➡</button>
         </div>
       </div>
 
-      <!-- STEP 3: PAYMENT SECTION -->
-      <div id="payment-section" style="display:none;">
+      <!-- STEP 3: PAYMENT SECTION (ONLY WHEN CENTRAL SWITCH IS ON) -->
+      <div id="payment-section" class="hidden">
         <div class="form-group">
           <label for="payment-mode">Payment Mode:</label>
           <select id="payment-mode" onchange="handlePaymentModeChange(this.value)">
@@ -109,19 +113,19 @@
             <option value="offline">Handover Cash to School Coordinator</option>
           </select>
         </div>
-        <div id="online-payment-section" class="qr-box">
-          <button type="button" class="btn-submit" style="background:#0284c7; margin-bottom:10px;" onclick="openDirectUpiApp()">⚡ Pay via UPI App</button>
-          <button type="button" class="btn-submit" style="background:#1e293b; color:#fff; margin-bottom:12px;" onclick="toggleQrDisplay()">📱 View / Hide QR Code</button>
-          <div id="dynamic-qr-container" style="display:none; justify-content:center; margin-bottom:12px;"></div>
+        <div id="online-payment-section" class="qr-box hidden">
+          <button type="button" class="btn-submit btn-info" onclick="openDirectUpiApp()">⚡ Pay via UPI App</button>
+          <button type="button" class="btn-submit btn-dark" onclick="toggleQrDisplay()">📱 View / Hide QR Code</button>
+          <div id="dynamic-qr-container" class="qr-container hidden"></div>
           <div class="form-group">
-            <label for="std-utr" style="color: #fcd34d;">Enter UTR / Transaction Reference No (Single-Use):</label>
+            <label for="std-utr" class="utr-label">Enter UTR / Transaction Reference No (Single-Use):</label>
             <input type="text" id="std-utr" placeholder="Enter UTR / Transaction No." maxlength="20">
           </div>
         </div>
 
-        <div style="display:flex; gap:10px; margin-top: 15px;">
-          <button type="button" class="btn-submit" style="background:#475569; width:35%;" onclick="backToDetails()">⬅ Back</button>
-          <button type="button" id="btn-final-submit" class="btn-submit" style="background:#10b981; width:65%; cursor:pointer;" onclick="submitStudentRegistration()">COMPLETE REGISTRATION</button>
+        <div class="action-row action-row-spaced">
+          <button type="button" class="btn-submit btn-secondary" onclick="backToDetails()">⬅ Back</button>
+          <button type="button" id="btn-final-submit" class="btn-submit btn-success" onclick="submitStudentRegistration()">COMPLETE REGISTRATION</button>
         </div>
       </div>
 
@@ -130,97 +134,134 @@
 
   <!-- VIEW 2: EXAM LOGIN -->
   <div id="exam-login-view" class="hidden">
-    <div id="student-auth-box" class="score-card" style="text-align: left;">
-      <h3 style="color: #38bdf8; font-size: 16px; margin-bottom: 15px; text-align: center;">🔐 Student Online Exam Login</h3>
+    <div id="student-auth-box" class="score-card auth-card">
+      <h3 class="auth-title">🔐 Student Online Exam Login</h3>
       <div class="form-group">
         <label for="login-org-code">School Organizer Code:</label>
-        <input type="text" id="login-org-code" placeholder="e.g. NVMS540">
+        <input type="text" id="login-org-code" placeholder="e.g. NVMS540" autocomplete="username">
       </div>
-      <div class="form-group">
-        <label for="login-roll">Roll Number:</label>
-        <input type="text" id="login-roll" placeholder="e.g. 101">
-      </div>
-      <div class="form-group" style="margin-bottom: 15px;">
+      <div class="form-group form-group-lg">
         <label for="login-password">Password (Mother's first 2 capital letters + Roll No):</label>
         <input type="password" id="login-password" placeholder="e.g. MA101" autocomplete="current-password">
       </div>
-      <button type="button" onclick="verifyStudentLoginAndStartExam()" class="btn-submit" style="background: #10b981;">🚀 Start Live Examination</button>
+      <button type="button" onclick="verifyStudentLoginAndStartExam()" class="btn-submit btn-success">🚀 Start Live Examination</button>
     </div>
 
-    <!-- EXAM INSTRUCTIONS MODAL -->
-    <div id="exam-instructions-modal" class="hidden" style="background: #0f172a; color: #fff; padding: 25px; border-radius: 10px; border: 2px solid #facc15; margin-bottom: 20px;">
-      <h3 style="color: #facc15; text-align: center; margin-bottom: 15px; font-size: 20px;">⚠️ IMPORTANT EXAMINATION INSTRUCTIONS</h3>
-      <div style="font-size: 13px; line-height: 1.7; background: #020617; padding: 15px; border-radius: 6px; border: 1px solid #334155; margin-bottom: 20px; color: #cbd5e1;">
+    <!-- EXAM INSTRUCTIONS -->
+    <div id="exam-instructions-modal" class="instructions-box hidden">
+      <h3 class="instructions-title">⚠️ IMPORTANT EXAMINATION INSTRUCTIONS</h3>
+      <div class="instructions-body">
         <p>1. <strong>Duration &amp; Questions:</strong> Total exam duration is <strong id="inst-duration-mins">30</strong> minutes (<strong id="inst-question-count">30</strong> questions). Timer will run continuously on top and auto-submit when time ends.</p>
         <p>2. <strong>Negative Marking:</strong> Each correct answer carries +1 mark. Incorrect answers may attract negative marking as configured in questions.</p>
-        <p>3. <strong>Anti-Cheat Security (Do Not Close Tab):</strong> Switching browser tabs, minimizing the browser, or refreshing/closing the window during the exam is strictly prohibited and monitored.</p>
-        <p>4. <strong>Single Attempt:</strong> You can submit the exam only once. Once submitted, it cannot be retried.</p>
+        <p>3. <strong>Anti-Cheat Security:</strong> Switching browser tabs, minimizing, or refreshing during the exam is monitored.</p>
+        <p>4. <strong>Single Attempt:</strong> You can submit the exam only once.</p>
       </div>
-      <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 20px;">
-        <input type="checkbox" id="agree-instructions" style="width: 20px; height: 20px; cursor: pointer;">
-        <label for="agree-instructions" style="font-size: 13px; color: #fff; cursor: pointer; margin-bottom: 0;">I have read all instructions carefully and agree to follow exam rules.</label>
+      <div class="agree-row">
+        <input type="checkbox" id="agree-instructions" class="agree-checkbox">
+        <label for="agree-instructions" class="agree-label">I have read all instructions carefully and agree to follow exam rules.</label>
       </div>
-      <button type="button" onclick="proceedToActualExamPaper()" class="btn-submit" style="background: #10b981; margin-top: 0;">I Have Read All Instructions - Start Exam 🚀</button>
+      <button type="button" onclick="proceedToActualExamPaper()" class="btn-submit btn-success">I Have Read All Instructions - Start Exam 🚀</button>
     </div>
 
     <div id="active-exam-container" class="hidden">
-      <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; background: #0b0f19; padding: 12px; border-radius: 8px; margin-bottom: 15px;">
-        <span id="exam-timer-display" style="color: #facc15; font-weight: bold;">⏱️ Time Left: --:--</span>
-        <span id="exam-question-count" style="color: #4ade80; font-weight: bold;">📝 Questions: --</span>
-        <span id="exam-student-info" style="color: #38bdf8;">Student: --</span>
+      <div class="exam-topbar">
+        <span id="exam-timer-display" class="exam-timer">⏱️ Time Left: --:--</span>
+        <span id="exam-question-count" class="exam-qcount">📝 Questions: --</span>
+        <span id="exam-student-info" class="exam-student">Student: --</span>
       </div>
       <div id="exam-questions-list"></div>
-      <button type="button" id="btn-submit-exam" onclick="submitExamAnswers(false)" class="btn-submit" style="background: #10b981; margin-top: 15px;">📤 Submit Final Exam Answers</button>
+      <button type="button" id="btn-submit-exam" onclick="submitExamAnswers(false)" class="btn-submit btn-success">📤 Submit Final Exam Answers</button>
     </div>
   </div>
 
   <!-- VIEW 3: RESULT & CERTIFICATE -->
   <div id="result-view" class="hidden">
-    <div class="score-card" style="text-align: left;">
-      <h3 style="color: #facc15; font-size: 16px; margin-bottom: 15px; text-align: center;">🏆 Official Olympiad Result &amp; Scorecard</h3>
+    <div class="score-card result-card">
+      <h3 class="result-title">🏆 Official Olympiad Result &amp; Scorecard</h3>
       <div class="form-group">
         <label for="res-org-code">School Organizer Code:</label>
         <input type="text" id="res-org-code" placeholder="e.g. NVMS540">
       </div>
-      <div class="form-group" style="margin-bottom: 15px;">
+      <div class="form-group">
         <label for="res-roll">Roll Number:</label>
         <input type="text" id="res-roll" placeholder="e.g. 101">
       </div>
-      <button type="button" onclick="fetchStudentResult()" class="btn-submit" style="background: #0284c7;">🔍 Fetch Scorecard &amp; Certificate</button>
+      <div class="form-group form-group-lg">
+        <label for="res-photo">Passport Size Photo (Maximum 2 Changes Allowed):</label>
+        <input type="file" id="res-photo" accept="image/png, image/jpeg, image/jpg, image/webp" onchange="handleResultPhotoUpload(this)">
+        <div id="res-photo-preview-wrap" class="photo-preview-wrap hidden">
+          <img id="res-photo-preview" src="" alt="Passport Preview" class="photo-preview-img">
+          <span id="res-photo-status-text" class="photo-ready-text">✅ Photo ready (2 changes remaining)</span>
+        </div>
+      </div>
+      <button type="button" onclick="fetchStudentResult()" class="btn-submit btn-info">🔍 Fetch Scorecard &amp; Certificate</button>
 
-      <!-- NEET / MP Police Style Official Scorecard Container -->
-      <div id="student-scorecard-box" style="display: none; margin-top: 22px;">
-        <div id="official-scorecard-sheet" style="background: #ffffff; color: #0f172a; border: 2px solid #0f172a; border-radius: 8px; padding: 18px; font-family: Arial, sans-serif;">
-          <div style="text-align: center; border-bottom: 2px solid #0f172a; padding-bottom: 10px; margin-bottom: 14px;">
-            <div style="font-size: 16px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.5px;">Narmada Valley Maths &amp; Science Olympiad (NVMSO)</div>
-            <div style="font-size: 12px; font-weight: 700; color: #334155; margin-top: 2px;">PROVISIONAL SUBJECT-WISE RESULT &amp; MARKS STATEMENT — 2026</div>
+      <!-- OFFICIAL CERTIFICATE / MARKS STATEMENT -->
+      <div id="student-scorecard-box" class="scorecard-box hidden">
+        <div id="official-scorecard-sheet">
+          <div class="cert-watermark-wrap">
+            <img
+              id="cert-watermark-logo"
+              src="./logo.png"
+              data-fallback-src="https://raw.githubusercontent.com/YOUR_USERNAME/YOUR_REPO/main/logo.png"
+              alt="NVMSO Watermark"
+              class="cert-watermark-img"
+              crossorigin="anonymous"
+              onerror="if (!this.dataset.triedFallback && this.dataset.fallbackSrc) { this.dataset.triedFallback = '1'; this.src = this.dataset.fallbackSrc; } else { this.style.display = 'none'; }"
+            >
           </div>
 
-          <div id="scorecard-candidate-details" style="margin-bottom: 14px; font-size: 13px;"></div>
+          <div class="cert-foreground">
+            <div class="cert-header">
+              <div class="cert-title">Narmada Valley Maths &amp; Science Olympiad (NVMSO)</div>
+              <div class="cert-subtitle">PROVISIONAL SUBJECT-WISE RESULT &amp; MARKS STATEMENT — 2026</div>
+            </div>
 
-          <div style="font-size: 12px; font-weight: 800; text-transform: uppercase; margin-bottom: 6px; color: #0f172a;">Subject-Wise Performance Statement</div>
-          <div style="overflow-x: auto; margin-bottom: 14px;">
-            <table id="scorecard-subject-table" style="width: 100%; border-collapse: collapse; font-size: 12px; text-align: center;">
-              <thead>
-                <tr style="background: #0f172a; color: #ffffff;">
-                  <th style="border: 1px solid #0f172a; padding: 8px; text-align: left;">Subject</th>
-                  <th style="border: 1px solid #0f172a; padding: 8px;">Total Qs</th>
-                  <th style="border: 1px solid #0f172a; padding: 8px;">Right</th>
-                  <th style="border: 1px solid #0f172a; padding: 8px;">Wrong</th>
-                  <th style="border: 1px solid #0f172a; padding: 8px;">Obtained Marks</th>
-                  <th style="border: 1px solid #0f172a; padding: 8px;">Max Marks</th>
-                </tr>
-              </thead>
-              <tbody id="scorecard-subject-tbody"></tbody>
-              <tfoot id="scorecard-subject-tfoot"></tfoot>
-            </table>
+            <div class="cert-candidate-grid">
+              <div id="scorecard-candidate-details" class="cert-candidate-table-wrap"></div>
+              <div class="cert-photo-box" id="scorecard-photo-box">
+                <img id="scorecard-student-photo" src="" alt="Student Photo" class="hidden">
+                <span id="scorecard-photo-placeholder">Passport<br>Photo</span>
+              </div>
+            </div>
+
+            <div class="cert-section-heading">Subject-Wise Performance Statement</div>
+            <div class="cert-table-wrap">
+              <table id="scorecard-subject-table">
+                <thead>
+                  <tr>
+                    <th class="col-left">Subject</th>
+                    <th>Maximum Marks</th>
+                    <th>Obtained Marks</th>
+                    <th>Marks in Words</th>
+                    <th>Subject Rank</th>
+                  </tr>
+                </thead>
+                <tbody id="scorecard-subject-tbody"></tbody>
+                <tfoot id="scorecard-subject-tfoot"></tfoot>
+              </table>
+            </div>
+
+            <div id="scorecard-final-summary" class="cert-summary-box"></div>
+            <div id="scorecard-declaration-date" class="cert-declaration-date">Result Declaration Date: --</div>
+
+            <div class="cert-appreciation">
+              Has appeared in the Narmada Valley Maths &amp; Science Olympiad and set an example of analytical thinking, scientific curiosity, and academic dedication. We wish you a bright future.
+            </div>
+
+            <div class="cert-signatures">
+              <div class="cert-sig-col">
+                <div class="cert-sig-line">NVMSO Coordinator</div>
+              </div>
+              <div class="cert-sig-col">
+                <div class="cert-sig-line">School Principal</div>
+              </div>
+            </div>
           </div>
-
-          <div id="scorecard-final-summary" style="background: #f1f5f9; border: 1.5px solid #0f172a; border-radius: 6px; padding: 12px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;"></div>
         </div>
 
-        <div style="display: flex; gap: 10px; margin-top: 12px;">
-          <button type="button" onclick="printStudentScorecard()" class="btn-submit" style="background: #10b981; margin-top: 0;">🖨️ Print / Save Result Sheet</button>
+        <div class="no-print action-row action-row-spaced">
+          <button type="button" onclick="printStudentScorecard()" class="btn-submit btn-success">🖨️ Print / Save Result Sheet</button>
         </div>
       </div>
     </div>
@@ -228,6 +269,6 @@
 
 </div>
 
-<script src="student.js?v=30"></script>
+<script src="student.js?v=37"></script>
 </body>
 </html>
