@@ -3,11 +3,43 @@ const ORG_TOKEN_KEY = "nvmso_org_token";
 
 let orgToken = sessionStorage.getItem(ORG_TOKEN_KEY) || "";
 let currentOrg = null;
+let latestStudentsCache = [];
 let portalConfig = {};
 let autoRefreshTimer = null;
 let lastSeenChatMessageKey = "";
 let unreadSupportCount = 0;
 let userPrincipalOverride = null; // null | true | false
+
+function getOrgCodeUpper(orgObj = currentOrg) {
+  return String(orgObj?.code || orgObj?.orgCode || localStorage.getItem("nvmso_org_code") || "")
+    .trim()
+    .toUpperCase();
+}
+
+function getResultDeclaredStorageKey(codeKey = getOrgCodeUpper()) {
+  const k = String(codeKey || "").trim().toUpperCase();
+  return k ? `nvmso_org_result_declared_${k}` : "";
+}
+
+function getStoredResultDeclared(codeKey = getOrgCodeUpper()) {
+  const key = getResultDeclaredStorageKey(codeKey);
+  if (!key) return null;
+  const raw = localStorage.getItem(key);
+  if (raw === "true") return true;
+  if (raw === "false") return false;
+  return null;
+}
+
+function setStoredResultDeclared(declared, codeKey = getOrgCodeUpper()) {
+  const k = String(codeKey || "").trim().toUpperCase();
+  const key = getResultDeclaredStorageKey(k);
+  const val = !!declared;
+  if (currentOrg && (!k || getOrgCodeUpper() === k)) {
+    currentOrg.isResultDeclared = val;
+    currentOrg.resultDeclared = val;
+  }
+  if (key) localStorage.setItem(key, String(val));
+}
 
 function getPrincipalManualStorageKey(codeKey = getOrgCodeUpper()) {
   const k = String(codeKey || "").trim().toUpperCase();
@@ -25,7 +57,8 @@ function getManualPrincipalOverride(codeKey = getOrgCodeUpper()) {
 }
 
 function setManualPrincipalOverride(val, codeKey = getOrgCodeUpper()) {
-  const key = getPrincipalManualStorageKey(codeKey);
+  const k = String(codeKey || "").trim().toUpperCase();
+  const key = getPrincipalManualStorageKey(k);
   if (val === null || val === undefined) {
     userPrincipalOverride = null;
     if (key) localStorage.removeItem(key);
@@ -35,7 +68,7 @@ function setManualPrincipalOverride(val, codeKey = getOrgCodeUpper()) {
   userPrincipalOverride = boolVal;
   if (key) {
     localStorage.setItem(key, String(boolVal));
-    localStorage.setItem(`nvmso_org_principal_${String(codeKey).trim().toUpperCase()}`, String(boolVal));
+    localStorage.setItem(`nvmso_org_principal_${k}`, String(boolVal));
   }
 }
 
@@ -53,7 +86,7 @@ function escapeJsSingle(str) {
     .replace(/\\/g, "\\\\")
     .replace(/'/g, "\\'")
     .replace(/"/g, "&quot;")
-    .replace(/\n/g, " ");
+    .replace(/\r?\n/g, " ");
 }
 
 function isSafeMediaUrl(url) {
@@ -68,7 +101,9 @@ function buildSafeUpiHref(upiId, payeeName, amount) {
   const cleanUpi = String(upiId || "").trim();
   const amt = Number(amount) || 0;
   if (!cleanUpi || !cleanUpi.includes("@") || amt <= 0) return "";
-  const safeName = String(payeeName || "NVMSO Central Admin").replace(/[^\w\s.-]/g, "").trim() || "NVMSO Central Admin";
+  const safeName =
+    String(payeeName || "NVMSO Central Admin").replace(/[^\w\s.-]/g, "").trim() ||
+    "NVMSO Central Admin";
   return `upi://pay?pa=${encodeURIComponent(cleanUpi)}&pn=${encodeURIComponent(safeName)}&am=${encodeURIComponent(String(amt))}&cu=INR`;
 }
 
@@ -100,6 +135,44 @@ function parseBoolFlag(val, fallback = false) {
   return fallback;
 }
 
+function isFreeRegistrationEnabled(data = null) {
+  const hasOnlineFee = data?.onlineFee !== undefined || portalConfig?.onlineFee !== undefined;
+  const hasOfflineFee = data?.offlineFee !== undefined || portalConfig?.offlineFee !== undefined;
+  const onlineFee = Number(data?.onlineFee ?? portalConfig?.onlineFee);
+  const offlineFee = Number(data?.offlineFee ?? portalConfig?.offlineFee);
+  const flag =
+    data?.isFreeRegistration ??
+    data?.freeRegistration ??
+    portalConfig?.isFreeRegistration ??
+    portalConfig?.freeRegistration;
+
+  if (parseBoolFlag(flag, false)) return true;
+  if (
+    hasOnlineFee &&
+    hasOfflineFee &&
+    !Number.isNaN(onlineFee) &&
+    !Number.isNaN(offlineFee) &&
+    onlineFee <= 0 &&
+    offlineFee <= 0
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function applyFinancialVisibility(isFree) {
+  const sectionIds = [
+    "org-financial-section",
+    "organizer-financial-box",
+    "financial-summary-card",
+    "dynamic-financial-action-container"
+  ];
+  sectionIds.forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.classList.toggle("hidden", !!isFree);
+  });
+}
+
 function toIsoDateOnly(val) {
   if (!val) return "";
   if (val instanceof Date && !Number.isNaN(val.getTime())) {
@@ -123,18 +196,19 @@ function toIsoDateOnly(val) {
 
 function addDaysToIsoDate(baseDateInput, daysToAdd) {
   const baseStr = toIsoDateOnly(baseDateInput);
-  let dt = new Date();
+  let dt;
   if (baseStr) {
     const [y, m, d] = baseStr.split("-").map(Number);
     dt = new Date(y, m - 1, d);
   } else {
-    dt = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate());
+    const now = new Date();
+    dt = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   }
   dt.setDate(dt.getDate() + Number(daysToAdd || 0));
   return toIsoDateOnly(dt);
 }
 
-function getMinimumAllowedExamDate(studentsList = []) {
+function getMinimumAllowedExamDate(studentsList = latestStudentsCache) {
   const todayIso = toIsoDateOnly(new Date());
   const minFromToday = addDaysToIsoDate(todayIso, 3);
 
@@ -142,11 +216,11 @@ function getMinimumAllowedExamDate(studentsList = []) {
   for (const s of studentsList || []) {
     const regCandidate = toIsoDateOnly(
       s?.registeredAt ||
-      s?.createdAt ||
-      s?.registrationDate ||
-      s?.submittedAt ||
-      s?.timestamp ||
-      ""
+        s?.createdAt ||
+        s?.registrationDate ||
+        s?.submittedAt ||
+        s?.timestamp ||
+        ""
     );
     if (regCandidate && (!latestRegIso || regCandidate > latestRegIso)) {
       latestRegIso = regCandidate;
@@ -165,14 +239,93 @@ function formatDateDisplay(isoDate) {
   return `${d}-${m}-${y}`;
 }
 
-function getOrgCodeUpper(orgObj = currentOrg) {
-  return String(orgObj?.code || orgObj?.orgCode || localStorage.getItem("nvmso_org_code") || "")
-    .trim()
-    .toUpperCase();
+function getCoordinatorExamDate(student = null) {
+  return toIsoDateOnly(
+    currentOrg?.examDate ||
+      currentOrg?.exam_date ||
+      currentOrg?.scheduledExamDate ||
+      student?.examDate ||
+      student?.scheduledExamDate ||
+      ""
+  );
 }
 
-function getSavedUpi(codeKey) {
-  const k = String(codeKey || getOrgCodeUpper()).trim().toUpperCase();
+function getExamWindowStatus(student = null) {
+  const scheduledIso = getCoordinatorExamDate(student);
+  const todayIso = toIsoDateOnly(new Date());
+  if (!scheduledIso) {
+    return { allowed: false, scheduledIso: "", label: "Date Pending" };
+  }
+  if (todayIso < scheduledIso) {
+    return {
+      allowed: false,
+      scheduledIso,
+      label: `Locked till ${formatDateDisplay(scheduledIso)}`
+    };
+  }
+  if (todayIso > scheduledIso) {
+    return {
+      allowed: false,
+      scheduledIso,
+      label: `Date Passed (${formatDateDisplay(scheduledIso)})`
+    };
+  }
+  return { allowed: true, scheduledIso, label: "Exam Day Open" };
+}
+
+function isStudentExamCompleted(student) {
+  return (
+    !!student?.examCompleted ||
+    (student?.score !== undefined && student?.score !== null && String(student?.score).trim() !== "")
+  );
+}
+
+function isCoordinatorResultDeclared(data = null, studentsList = latestStudentsCache) {
+  const codeKey = getOrgCodeUpper();
+
+  const explicitOrgFlag =
+    data?.isOrganizerResultDeclared ??
+    data?.organizerResultDeclared ??
+    data?.resultDeclared ??
+    data?.organizer?.isResultDeclared ??
+    data?.organizer?.resultDeclared;
+
+  if (explicitOrgFlag !== undefined) {
+    const parsed = parseBoolFlag(explicitOrgFlag, false);
+    if (parsed) {
+      setStoredResultDeclared(true, codeKey);
+      return true;
+    }
+    const stored = getStoredResultDeclared(codeKey);
+    if (stored === true) return true;
+    setStoredResultDeclared(false, codeKey);
+    return false;
+  }
+
+  if (currentOrg && (currentOrg.isResultDeclared !== undefined || currentOrg.resultDeclared !== undefined)) {
+    const orgFlag = parseBoolFlag(currentOrg.isResultDeclared ?? currentOrg.resultDeclared, false);
+    if (orgFlag) {
+      setStoredResultDeclared(true, codeKey);
+      return true;
+    }
+  }
+
+  const stored = getStoredResultDeclared(codeKey);
+  if (stored !== null) return stored;
+
+  const anyStudentDeclared = (studentsList || []).some(
+    s => isStudentExamCompleted(s) && parseBoolFlag(s?.resultDeclared ?? s?.isResultDeclared, false)
+  );
+  if (anyStudentDeclared) {
+    setStoredResultDeclared(true, codeKey);
+    return true;
+  }
+
+  return parseBoolFlag(data?.isResultDeclared ?? portalConfig?.isResultDeclared, false);
+}
+
+function getSavedUpi(codeKey = getOrgCodeUpper()) {
+  const k = String(codeKey || "").trim().toUpperCase();
   const fromPayoutInput = (document.getElementById("payout-upi-input")?.value || "").trim();
   const fromProfileInput = (document.getElementById("org-upi-input")?.value || "").trim();
   const fromObj = String(currentOrg?.upiId || currentOrg?.payoutUpi || "").trim();
@@ -220,15 +373,13 @@ function syncUpiInputs(upiVal, forceOverwrite = false) {
   }
 }
 
-function syncPrincipalUi(approved) {
-  const manualOverride = getManualPrincipalOverride();
+function syncPrincipalUi(approved, codeKey = getOrgCodeUpper()) {
+  const manualOverride = getManualPrincipalOverride(codeKey);
   const effectiveFlag = manualOverride !== null ? !!manualOverride : !!approved;
   const permChk = document.getElementById("principal-perm-checkbox");
   const statusBadge = document.getElementById("principal-verification-status");
 
-  if (permChk) {
-    permChk.checked = effectiveFlag;
-  }
+  if (permChk) permChk.checked = effectiveFlag;
   if (statusBadge) {
     statusBadge.textContent = effectiveFlag
       ? "✅ Principal Verified (Registration Allowed)"
@@ -237,7 +388,7 @@ function syncPrincipalUi(approved) {
   }
 }
 
-function syncExamDateUi(examDateVal, studentsList = []) {
+function syncExamDateUi(examDateVal, studentsList = latestStudentsCache) {
   const minDate = getMinimumAllowedExamDate(studentsList);
   const inputEl = document.getElementById("org-exam-date-input");
   const minHintEl = document.getElementById("exam-date-min-hint");
@@ -246,16 +397,14 @@ function syncExamDateUi(examDateVal, studentsList = []) {
   const cleanSaved = toIsoDateOnly(examDateVal);
   if (inputEl) {
     inputEl.min = minDate;
-    if (cleanSaved && document.activeElement !== inputEl) {
-      inputEl.value = cleanSaved;
-    }
+    if (cleanSaved && document.activeElement !== inputEl) inputEl.value = cleanSaved;
   }
   if (minHintEl) {
     minHintEl.textContent = `Earliest allowed date (+3 days rule): ${formatDateDisplay(minDate)}`;
   }
   if (savedLabelEl) {
     savedLabelEl.textContent = cleanSaved
-      ? `Scheduled Exam Date: ${formatDateDisplay(cleanSaved)}`
+      ? `Scheduled Exam Date: ${formatDateDisplay(cleanSaved)} (Exam allowed only on this date)`
       : "Scheduled Exam Date: Not set yet (must be at least +3 days after registration)";
     savedLabelEl.style.color = cleanSaved ? "#4ade80" : "#facc15";
   }
@@ -272,10 +421,10 @@ function getConfiguredTotalMarks(student) {
 function getSubjectBadge(student) {
   const rawSub = String(
     student?.subject ||
-    student?.examSubject ||
-    student?.stream ||
-    student?.selectedSubject ||
-    ""
+      student?.examSubject ||
+      student?.stream ||
+      student?.selectedSubject ||
+      ""
   )
     .trim()
     .toLowerCase();
@@ -307,9 +456,7 @@ function removeTermsNearLogout() {
   orgView.querySelectorAll("a, button, span, small, p, div").forEach(el => {
     if (el.id === "org-logout-btn" || el.closest("#org-logout-btn")) return;
     if (el.querySelector("button, input, select, textarea, table")) return;
-    if (isTermsText(el.textContent)) {
-      el.remove();
-    }
+    if (isTermsText(el.textContent)) el.remove();
   });
 
   const logoutBtn =
@@ -321,9 +468,7 @@ function removeTermsNearLogout() {
   if (logoutBtn && logoutBtn.parentElement) {
     Array.from(logoutBtn.parentElement.children).forEach(child => {
       if (child === logoutBtn) return;
-      if (/terms/i.test(child.textContent || "")) {
-        child.remove();
-      }
+      if (/terms/i.test(child.textContent || "")) child.remove();
     });
   }
 }
@@ -345,19 +490,26 @@ function setLocalCycleState(codeKey, stateObj) {
   } catch {}
 }
 
-function mergeServerOrgProfile(serverOrg, fallbackCode) {
+function mergeServerOrgProfile(serverOrg, fallbackCode, options = {}) {
   const codeKey = String(serverOrg?.code || serverOrg?.orgCode || fallbackCode || getOrgCodeUpper())
     .trim()
     .toUpperCase();
+  const isFreshRegistration = !!options.isFreshRegistration;
   const localUpi = codeKey ? (localStorage.getItem(`nvmso_org_upi_${codeKey}`) || "").trim() : "";
-  const localMode = codeKey ? normalizeMode(localStorage.getItem(`nvmso_org_mode_${codeKey}`) || "") : "";
+  const localMode = isFreshRegistration
+    ? ""
+    : codeKey
+    ? normalizeMode(localStorage.getItem(`nvmso_org_mode_${codeKey}`) || "")
+    : "";
   const localPrincipalRaw = codeKey ? localStorage.getItem(`nvmso_org_principal_${codeKey}`) : null;
   const localExamDate = codeKey ? (localStorage.getItem(`nvmso_org_exam_date_${codeKey}`) || "").trim() : "";
 
-  const resolvedMode = normalizeMode(
-    serverOrg?.examMode ?? serverOrg?.exam_mode ?? serverOrg?.mode,
-    currentOrg?.examMode || localMode || ""
-  );
+  const resolvedMode = isFreshRegistration
+    ? ""
+    : normalizeMode(
+        serverOrg?.examMode ?? serverOrg?.exam_mode ?? serverOrg?.mode,
+        currentOrg?.examMode || localMode || ""
+      );
 
   const serverUpi = String(serverOrg?.upiId || serverOrg?.payoutUpi || "").trim();
   const currentUpi = String(currentOrg?.upiId || currentOrg?.payoutUpi || "").trim();
@@ -397,16 +549,21 @@ function mergeServerOrgProfile(serverOrg, fallbackCode) {
       localExamDate
   );
 
-  if (codeKey && resolvedUpi) {
-    localStorage.setItem(`nvmso_org_upi_${codeKey}`, resolvedUpi);
-  }
+  const storedDeclared = getStoredResultDeclared(codeKey);
+  const serverDeclaredRaw =
+    serverOrg?.isResultDeclared ?? serverOrg?.resultDeclared ?? currentOrg?.isResultDeclared;
+  const resolvedResultDeclared =
+    serverDeclaredRaw !== undefined
+      ? parseBoolFlag(serverDeclaredRaw, false) || storedDeclared === true
+      : storedDeclared === true;
+
+  if (codeKey && resolvedUpi) localStorage.setItem(`nvmso_org_upi_${codeKey}`, resolvedUpi);
   if (codeKey) {
     localStorage.setItem(`nvmso_org_mode_${codeKey}`, resolvedMode);
     localStorage.setItem(`nvmso_org_principal_${codeKey}`, String(resolvedPrincipal));
+    if (resolvedResultDeclared) setStoredResultDeclared(true, codeKey);
   }
-  if (codeKey && resolvedExamDate) {
-    localStorage.setItem(`nvmso_org_exam_date_${codeKey}`, resolvedExamDate);
-  }
+  if (codeKey && resolvedExamDate) localStorage.setItem(`nvmso_org_exam_date_${codeKey}`, resolvedExamDate);
 
   return {
     ...(currentOrg || {}),
@@ -417,7 +574,8 @@ function mergeServerOrgProfile(serverOrg, fallbackCode) {
     upiId: resolvedUpi,
     payoutUpi: resolvedUpi,
     principalApproved: resolvedPrincipal,
-    examDate: resolvedExamDate
+    examDate: resolvedExamDate,
+    isResultDeclared: resolvedResultDeclared
   };
 }
 
@@ -428,6 +586,7 @@ function handleUnauthorizedSession() {
   }
   orgToken = "";
   currentOrg = null;
+  latestStudentsCache = [];
   userPrincipalOverride = null;
   sessionStorage.removeItem(ORG_TOKEN_KEY);
   localStorage.removeItem("nvmso_org_code");
@@ -475,12 +634,8 @@ function ensureChatSupportStyles() {
       flex-direction: column;
       max-width: 82%;
     }
-    .wa-msg-row.incoming {
-      align-self: flex-start;
-    }
-    .wa-msg-row.outgoing {
-      align-self: flex-end;
-    }
+    .wa-msg-row.incoming { align-self: flex-start; }
+    .wa-msg-row.outgoing { align-self: flex-end; }
     .wa-bubble {
       padding: 8px 12px;
       border-radius: 10px;
@@ -499,23 +654,10 @@ function ensureChatSupportStyles() {
       color: #f8fafc;
       border-top-right-radius: 2px;
     }
-    .wa-sender {
-      font-size: 11px;
-      font-weight: 700;
-      margin-bottom: 2px;
-    }
-    .wa-msg-row.incoming .wa-sender {
-      color: #38bdf8;
-    }
-    .wa-msg-row.outgoing .wa-sender {
-      color: #86efac;
-    }
-    .wa-time {
-      font-size: 10px;
-      color: #94a3b8;
-      margin-top: 3px;
-      text-align: right;
-    }
+    .wa-sender { font-size: 11px; font-weight: 700; margin-bottom: 2px; }
+    .wa-msg-row.incoming .wa-sender { color: #38bdf8; }
+    .wa-msg-row.outgoing .wa-sender { color: #86efac; }
+    .wa-time { font-size: 10px; color: #94a3b8; margin-top: 3px; text-align: right; }
   `;
   document.head.appendChild(style);
 }
@@ -583,54 +725,64 @@ document.addEventListener("DOMContentLoaded", () => {
 });
 
 function applyPortalFeeLabels() {
-  const onlineFee = Number(portalConfig.onlineFee) || 100;
-  const offlineFee = Number(portalConfig.offlineFee) || 120;
+  const isFree = isFreeRegistrationEnabled();
+  const onlineFee = isFree ? 0 : Number(portalConfig.onlineFee) || 100;
+  const offlineFee = isFree ? 0 : Number(portalConfig.offlineFee) || 120;
 
   const optOnline = document.getElementById("opt-online-fee");
   const optOffline = document.getElementById("opt-offline-fee");
   if (optOnline) {
-    optOnline.textContent = `Online Mode (Smart Smartphone/PC - ₹${onlineFee} Fee)`;
+    optOnline.textContent = isFree
+      ? "Online Mode (Smart Smartphone/PC - Free Registration)"
+      : `Online Mode (Smart Smartphone/PC - ₹${onlineFee} Fee)`;
   }
   if (optOffline) {
-    optOffline.textContent = `Offline Desk Mode (OMR / Physical Sheet Paper - ₹${offlineFee} Fee)`;
+    optOffline.textContent = isFree
+      ? "Offline Desk Mode (OMR / Physical Sheet Paper - Free Registration)"
+      : `Offline Desk Mode (OMR / Physical Sheet Paper - ₹${offlineFee} Fee)`;
   }
 
   const activeMode = normalizeMode(
-    currentOrg?.examMode ||
-    document.getElementById("org-exam-mode-select")?.value ||
-    ""
+    currentOrg?.examMode || document.getElementById("org-exam-mode-select")?.value || ""
   );
   const feeEl = document.getElementById("current-applicable-fee");
   const modeStatusEl = document.getElementById("org-mode-status-text");
 
   if (!activeMode) {
-    if (feeEl) feeEl.textContent = "--";
+    if (feeEl) feeEl.textContent = isFree ? "0 (Free)" : "--";
     if (modeStatusEl) {
       modeStatusEl.textContent = "Mode not selected yet. Please choose Online or Offline mode.";
       modeStatusEl.style.color = "#facc15";
     }
   } else {
     if (feeEl) {
-      feeEl.textContent = activeMode === "offline" ? offlineFee : onlineFee;
+      feeEl.textContent = isFree ? "0 (Free)" : activeMode === "offline" ? offlineFee : onlineFee;
     }
     if (modeStatusEl) {
-      modeStatusEl.textContent =
-        activeMode === "offline"
-          ? `Selected Mode: Offline Desk Mode (₹${offlineFee} / student)`
-          : `Selected Mode: Online Mode (₹${onlineFee} / student)`;
+      modeStatusEl.textContent = isFree
+        ? activeMode === "offline"
+          ? "Selected Mode: Offline Desk Mode (Free Registration)"
+          : "Selected Mode: Online Mode (Free Registration)"
+        : activeMode === "offline"
+        ? `Selected Mode: Offline Desk Mode (₹${offlineFee} / student)`
+        : `Selected Mode: Online Mode (₹${onlineFee} / student)`;
       modeStatusEl.style.color = "#4ade80";
     }
   }
 
+  applyFinancialVisibility(isFree);
+
   const baseNote = document.getElementById("commission-base-note");
   if (baseNote) {
-    baseNote.textContent = `(15% Direct & 5% Referral calculated on Online Fee ₹${onlineFee} base)`;
+    baseNote.textContent = isFree
+      ? "(Free registration active — commission & referral are ₹0)"
+      : `(15% Direct & 5% Referral calculated on Online Fee ₹${onlineFee} base)`;
   }
 }
 
 function fetchGlobalConfigAndNotice() {
   fetch(`${SERVER_URL}/api/portal/config`)
-    .then(res => res.json())
+    .then(res => (res.ok ? res.json() : null))
     .then(data => {
       if (data && data.status === "success") {
         portalConfig = data.config || {};
@@ -643,12 +795,6 @@ function fetchGlobalConfigAndNotice() {
           noticeBanner.classList.remove("hidden");
         } else if (noticeBanner) {
           noticeBanner.classList.add("hidden");
-        }
-
-        if (portalConfig.isResultDeclared) {
-          document.getElementById("org-result-ranking-box")?.classList.remove("hidden");
-        } else {
-          document.getElementById("org-result-ranking-box")?.classList.add("hidden");
         }
       }
     })
@@ -664,13 +810,9 @@ window.switchOrgTab = function (tabName) {
   forgotBox?.classList.add("hidden");
   regBox?.classList.add("hidden");
 
-  if (tabName === "forgot") {
-    forgotBox?.classList.remove("hidden");
-  } else if (tabName === "reg") {
-    regBox?.classList.remove("hidden");
-  } else {
-    loginBox?.classList.remove("hidden");
-  }
+  if (tabName === "forgot") forgotBox?.classList.remove("hidden");
+  else if (tabName === "reg") regBox?.classList.remove("hidden");
+  else loginBox?.classList.remove("hidden");
 };
 
 window.logoutOrganizerSession = function () {
@@ -680,6 +822,7 @@ window.logoutOrganizerSession = function () {
   }
   orgToken = "";
   currentOrg = null;
+  latestStudentsCache = [];
   userPrincipalOverride = null;
   unreadSupportCount = 0;
   lastSeenChatMessageKey = "";
@@ -710,9 +853,7 @@ window.verifyOrgLogin = async () => {
     if (response && response.status === "success") {
       const d = response.data || {};
       orgToken = d.orgToken || "";
-      if (orgToken) {
-        sessionStorage.setItem(ORG_TOKEN_KEY, orgToken);
-      }
+      if (orgToken) sessionStorage.setItem(ORG_TOKEN_KEY, orgToken);
       userPrincipalOverride = getManualPrincipalOverride(code);
       currentOrg = mergeServerOrgProfile(d, code);
       localStorage.setItem("nvmso_org_code", code);
@@ -749,23 +890,25 @@ window.handleForgotPassword = async () => {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        orgCode: orgCode,
+        orgCode,
         contact: mobile,
-        pin: pin,
+        pin,
         newPassword: newPassword || undefined
       })
     });
     const data = await res.json();
 
     if (data && data.status === "success") {
+      const codeInput = document.getElementById("org-code-input");
+      const passInput = document.getElementById("org-pass-input");
       if (data.password) {
         alert(`✅ Verified! Your Password is: ${data.password}`);
-        document.getElementById("org-code-input").value = orgCode;
-        document.getElementById("org-pass-input").value = data.password;
+        if (codeInput) codeInput.value = orgCode;
+        if (passInput) passInput.value = data.password;
       } else {
         alert("✅ Password updated successfully! You can now log in with your new password.");
-        document.getElementById("org-code-input").value = orgCode;
-        document.getElementById("org-pass-input").value = newPassword || "";
+        if (codeInput) codeInput.value = orgCode;
+        if (passInput) passInput.value = newPassword || "";
       }
       switchOrgTab("login");
     } else {
@@ -793,8 +936,9 @@ window.handleOrganizerRegister = function () {
     schoolName: document.getElementById("new-org-school")?.value.trim() || "",
     contact: document.getElementById("new-org-contact")?.value.trim() || "",
     password: document.getElementById("new-org-pass")?.value.trim() || "",
-    pin: pin,
-    refCode: document.getElementById("new-org-ref")?.value.trim().toUpperCase() || ""
+    pin,
+    refCode: document.getElementById("new-org-ref")?.value.trim().toUpperCase() || "",
+    examMode: ""
   };
 
   fetch(`${SERVER_URL}/api/organizer/register`, {
@@ -805,9 +949,12 @@ window.handleOrganizerRegister = function () {
     .then(res => res.json())
     .then(data => {
       if (data && data.status === "success") {
-        alert(`🎉 Account Created! Code: ${data.orgCode}`);
+        const regCode = String(data.orgCode || "").trim().toUpperCase();
+        if (regCode) localStorage.removeItem(`nvmso_org_mode_${regCode}`);
+        alert(`🎉 Account Created! Code: ${regCode}. Please select your exam mode after login.`);
         switchOrgTab("login");
-        document.getElementById("org-code-input").value = data.orgCode;
+        const codeInput = document.getElementById("org-code-input");
+        if (codeInput) codeInput.value = regCode;
       } else {
         alert("❌ Error: " + (data?.message || "Registration failed"));
       }
@@ -827,20 +974,20 @@ function loadDashboardView() {
   const schoolNameEl = document.getElementById("display-school-name");
   const orgCodeEl = document.getElementById("display-org-code");
   const modeSelect = document.getElementById("org-exam-mode-select");
-  const activeMode = normalizeMode(currentOrg.examMode);
+  const activeMode = normalizeMode(currentOrg?.examMode);
 
-  if (schoolNameEl) schoolNameEl.textContent = currentOrg.schoolName || "Associated School";
+  if (schoolNameEl) schoolNameEl.textContent = currentOrg?.schoolName || "Associated School";
   if (orgCodeEl) orgCodeEl.textContent = orgCodeKey;
   if (modeSelect) modeSelect.value = activeMode;
 
-  syncPrincipalUi(!!currentOrg.principalApproved);
-  syncExamDateUi(currentOrg.examDate, []);
+  syncPrincipalUi(!!currentOrg?.principalApproved, orgCodeKey);
+  syncExamDateUi(currentOrg?.examDate, latestStudentsCache);
 
   const activeUpi = String(
     currentOrg?.upiId ||
-    currentOrg?.payoutUpi ||
-    (orgCodeKey ? localStorage.getItem(`nvmso_org_upi_${orgCodeKey}`) : "") ||
-    ""
+      currentOrg?.payoutUpi ||
+      (orgCodeKey ? localStorage.getItem(`nvmso_org_upi_${orgCodeKey}`) : "") ||
+      ""
   ).trim();
 
   persistUpiEverywhere(activeUpi, orgCodeKey);
@@ -900,7 +1047,7 @@ function saveOrganizerProfileChanges(overrides = {}, onSuccess = null, onError =
     })
     .then(data => {
       if (!data) return;
-      if (data && data.status === "success") {
+      if (data.status === "success") {
         const respData = data.data || data.organizer || {};
         const hasRespMode =
           respData.examMode !== undefined ||
@@ -942,27 +1089,19 @@ function saveOrganizerProfileChanges(overrides = {}, onSuccess = null, onError =
         if (orgCodeKey) {
           localStorage.setItem(`nvmso_org_mode_${orgCodeKey}`, confirmedMode);
           localStorage.setItem(`nvmso_org_principal_${orgCodeKey}`, String(confirmedPrincipal));
-          if (confirmedDate) {
-            localStorage.setItem(`nvmso_org_exam_date_${orgCodeKey}`, confirmedDate);
-          }
-          if (confirmedUpi) {
-            persistUpiEverywhere(confirmedUpi, orgCodeKey);
-          }
+          if (confirmedDate) localStorage.setItem(`nvmso_org_exam_date_${orgCodeKey}`, confirmedDate);
+          if (confirmedUpi) persistUpiEverywhere(confirmedUpi, orgCodeKey);
         }
 
-        syncPrincipalUi(confirmedPrincipal);
-        syncExamDateUi(confirmedDate);
+        syncPrincipalUi(confirmedPrincipal, orgCodeKey);
+        syncExamDateUi(confirmedDate, latestStudentsCache);
         if (typeof onSuccess === "function") onSuccess(data, respData);
-      } else {
-        if (typeof onError === "function") {
-          onError(data?.message || "Could not save profile changes");
-        }
+      } else if (typeof onError === "function") {
+        onError(data?.message || "Could not save profile changes");
       }
     })
     .catch(() => {
-      if (typeof onError === "function") {
-        onError("Network error while saving profile changes.");
-      }
+      if (typeof onError === "function") onError("Network error while saving profile changes.");
     });
 }
 
@@ -980,18 +1119,14 @@ window.updateExamMode = function (val) {
 
   if (!cleanMode) {
     currentOrg.examMode = "";
-    if (orgCodeKey) {
-      localStorage.setItem(`nvmso_org_mode_${orgCodeKey}`, "");
-    }
+    if (orgCodeKey) localStorage.setItem(`nvmso_org_mode_${orgCodeKey}`, "");
     if (modeSelect) modeSelect.value = "";
     applyPortalFeeLabels();
     return;
   }
 
   currentOrg.examMode = cleanMode;
-  if (orgCodeKey) {
-    localStorage.setItem(`nvmso_org_mode_${orgCodeKey}`, cleanMode);
-  }
+  if (orgCodeKey) localStorage.setItem(`nvmso_org_mode_${orgCodeKey}`, cleanMode);
   if (modeSelect) modeSelect.value = cleanMode;
   applyPortalFeeLabels();
 
@@ -1039,9 +1174,7 @@ window.saveOrganizerUpi = function () {
       syncUpiInputs(confirmedUpi, true);
       alert(`✅ UPI ID (${confirmedUpi}) saved! Now you can submit payout requests.`);
     },
-    errMsg => {
-      alert("⚠️ UPI save response: " + errMsg);
-    }
+    errMsg => alert("⚠️ UPI save response: " + errMsg)
   );
 };
 
@@ -1053,23 +1186,16 @@ window.togglePrincipalPermission = function (isChecked) {
   }
 
   const orgCodeKey = getOrgCodeUpper();
-  const prevOverride = getManualPrincipalOverride(orgCodeKey);
-  const prevState = !!currentOrg.principalApproved;
   const nextState = !!isChecked;
 
   setManualPrincipalOverride(nextState, orgCodeKey);
   currentOrg.principalApproved = nextState;
-  syncPrincipalUi(nextState);
+  syncPrincipalUi(nextState, orgCodeKey);
 
   saveOrganizerProfileChanges(
     { principalApproved: nextState },
-    () => {
-      syncPrincipalUi(!!currentOrg.principalApproved);
-    },
-    () => {
-      // Keep user's explicit uncheck/check locked locally even if backend returns error
-      syncPrincipalUi(nextState);
-    }
+    () => syncPrincipalUi(!!currentOrg.principalApproved, orgCodeKey),
+    () => syncPrincipalUi(nextState, orgCodeKey)
   );
 };
 
@@ -1083,7 +1209,7 @@ window.updateExamDate = function (rawDateVal) {
   const orgCodeKey = getOrgCodeUpper();
   const inputEl = document.getElementById("org-exam-date-input");
   const chosenDate = toIsoDateOnly(rawDateVal !== undefined ? rawDateVal : inputEl?.value);
-  const minAllowedDate = getMinimumAllowedExamDate();
+  const minAllowedDate = getMinimumAllowedExamDate(latestStudentsCache);
 
   if (!chosenDate) {
     alert("⚠️ Please choose a valid exam date.");
@@ -1095,28 +1221,25 @@ window.updateExamDate = function (rawDateVal) {
     alert(
       `❌ Invalid Exam Date! Exam date must be at least 3 days after registration (earliest allowed: ${formatDateDisplay(minAllowedDate)}).`
     );
-    syncExamDateUi(currentOrg.examDate);
+    syncExamDateUi(currentOrg.examDate, latestStudentsCache);
     return;
   }
 
   const prevDate = toIsoDateOnly(currentOrg.examDate);
   currentOrg.examDate = chosenDate;
-  if (orgCodeKey) {
-    localStorage.setItem(`nvmso_org_exam_date_${orgCodeKey}`, chosenDate);
-  }
-  syncExamDateUi(chosenDate);
+  if (orgCodeKey) localStorage.setItem(`nvmso_org_exam_date_${orgCodeKey}`, chosenDate);
+  syncExamDateUi(chosenDate, latestStudentsCache);
 
   saveOrganizerProfileChanges(
     { examDate: chosenDate },
     () => {
-      syncExamDateUi(currentOrg.examDate);
+      syncExamDateUi(currentOrg.examDate, latestStudentsCache);
+      fetchRegisteredStudentsList();
     },
     errMsg => {
       currentOrg.examDate = prevDate;
-      if (orgCodeKey && prevDate) {
-        localStorage.setItem(`nvmso_org_exam_date_${orgCodeKey}`, prevDate);
-      }
-      syncExamDateUi(prevDate);
+      if (orgCodeKey && prevDate) localStorage.setItem(`nvmso_org_exam_date_${orgCodeKey}`, prevDate);
+      syncExamDateUi(prevDate, latestStudentsCache);
       alert("⚠️ Exam date save failed: " + errMsg);
     }
   );
@@ -1146,17 +1269,66 @@ function updateSettlementCardDisplay(netPayableToNvms, refComm, isSettled) {
   }
 }
 
-function normalizeFinancialsForDisplay(rawFin, backendSettled, codeKey) {
-  let cashHeld = Math.max(0, Number(rawFin.cashHeld) || 0);
-  let onlineCollected = Math.max(0, Number(rawFin.onlineCollected) || 0);
-  let directComm = Math.max(0, Number(rawFin.directCommission) || 0);
-  let refComm = Math.max(0, Number(rawFin.referralCommission) || 0);
+function computeReferralCommission(rawFin, studentsList, payloadData) {
+  const baseOnlineFee = Math.max(0, Number(portalConfig?.onlineFee) || 100);
+  const perReferralRate = 0.05; // 5% referral commission on online base fee
+
+  const directBackendRef = Number(
+    rawFin?.referralCommission ?? rawFin?.refCommission ?? payloadData?.referralCommission
+  );
+  if (Number.isFinite(directBackendRef) && directBackendRef > 0) {
+    return Math.round(directBackendRef);
+  }
+
+  const refCount = Number(
+    rawFin?.referralCount ??
+      rawFin?.referredCount ??
+      payloadData?.referralCount ??
+      payloadData?.referredCount ??
+      0
+  );
+  if (refCount > 0) {
+    return Math.round(refCount * baseOnlineFee * perReferralRate);
+  }
+
+  const referredStudents = (studentsList || []).filter(s => {
+    const isApproved = s?.paymentStatus === "Approved" || s?.paymentVerified === true;
+    const hasRef = Boolean(
+      String(s?.referredBy || s?.referralCode || s?.refCode || s?.referrerOrgCode || "").trim()
+    );
+    return isApproved && hasRef;
+  });
+
+  if (referredStudents.length > 0) {
+    return Math.round(referredStudents.length * baseOnlineFee * perReferralRate);
+  }
+
+  return 0;
+}
+
+function normalizeFinancialsForDisplay(rawFin, backendSettled, codeKey, isFree = false, studentsList = [], payloadData = null) {
+  if (isFree) {
+    return {
+      approvedRegistrations: Number(rawFin?.approvedRegistrations) || 0,
+      cashHeld: 0,
+      onlineCollected: 0,
+      directComm: 0,
+      refComm: 0,
+      netPayableToNvms: 0,
+      isSettled: true
+    };
+  }
+
+  let cashHeld = Math.max(0, Number(rawFin?.cashHeld) || 0);
+  let onlineCollected = Math.max(0, Number(rawFin?.onlineCollected) || 0);
+  let directComm = Math.max(0, Number(rawFin?.directCommission) || 0);
+  let refComm = computeReferralCommission(rawFin, studentsList, payloadData);
 
   const localCycle = getLocalCycleState(codeKey);
   const hasServerSettlementBaseline =
-    rawFin.settledCashBase !== undefined ||
-    rawFin.settledOnlineBase !== undefined ||
-    rawFin.settledDirectCommBase !== undefined;
+    rawFin?.settledCashBase !== undefined ||
+    rawFin?.settledOnlineBase !== undefined ||
+    rawFin?.settledDirectCommBase !== undefined;
 
   if (backendSettled && !hasServerSettlementBaseline) {
     if (!localCycle || !localCycle.settled) {
@@ -1185,17 +1357,16 @@ function normalizeFinancialsForDisplay(rawFin, backendSettled, codeKey) {
       onlineCollected = 0;
       directComm = 0;
     } else {
-      setLocalCycleState(codeKey, {
-        ...(localCycle || {}),
-        settled: false
-      });
+      setLocalCycleState(codeKey, { ...(localCycle || {}), settled: false });
       cashHeld = deltaCash;
       onlineCollected = deltaOnline;
       directComm = deltaDirect;
     }
   }
 
-  if (rawFin.settledRefCommBase === undefined && localCycle?.settledRefComm > 0) {
+  if (rawFin?.settledRefCommBase !== undefined) {
+    refComm = Math.max(0, refComm - (Number(rawFin.settledRefCommBase) || 0));
+  } else if (localCycle?.settledRefComm > 0) {
     refComm = Math.max(0, refComm - (Number(localCycle.settledRefComm) || 0));
   }
 
@@ -1207,7 +1378,7 @@ function normalizeFinancialsForDisplay(rawFin, backendSettled, codeKey) {
     directComm === 0;
 
   return {
-    approvedRegistrations: Number(rawFin.approvedRegistrations) || 0,
+    approvedRegistrations: Number(rawFin?.approvedRegistrations) || 0,
     cashHeld,
     onlineCollected,
     directComm,
@@ -1215,33 +1386,6 @@ function normalizeFinancialsForDisplay(rawFin, backendSettled, codeKey) {
     netPayableToNvms,
     isSettled
   };
-}
-
-function renderRankingTableFromStudents(studentsList) {
-  const rankBox = document.getElementById("org-result-ranking-box");
-  const rankContainer = document.getElementById("org-ranking-content");
-  if (!rankBox || !rankContainer) return;
-
-  if (!portalConfig?.isResultDeclared) {
-    rankBox.classList.add("hidden");
-    return;
-  }
-
-  rankBox.classList.remove("hidden");
-  const completed = (studentsList || []).filter(s => s.examCompleted);
-  completed.sort((a, b) => (parseFloat(b.score) || 0) - (parseFloat(a.score) || 0));
-
-  if (!completed.length) {
-    rankContainer.innerHTML = `<p style="color:#94a3b8; margin:0;">No completed exam records found yet.</p>`;
-    return;
-  }
-
-  let rankHtml = `<table style="width:100%; border-collapse: collapse; font-size: 13px; color: #fff;"><thead><tr style="background:#1e293b;"><th style="padding:8px;">Rank</th><th style="padding:8px;">Name</th><th style="padding:8px; text-align:right;">Score</th></tr></thead><tbody>`;
-  completed.forEach((s, idx) => {
-    const maxMarks = getConfiguredTotalMarks(s);
-    rankHtml += `<tr style="border-bottom:1px solid #1e293b;"><td style="padding:8px; color:#facc15;">#${idx + 1}</td><td style="padding:8px;">${escapeHtml(s.studentName)}${getSubjectBadge(s)}</td><td style="padding:8px; text-align:right; color:#4ade80;">${escapeHtml(s.score || 0)}/${maxMarks}</td></tr>`;
-  });
-  rankContainer.innerHTML = rankHtml + `</tbody></table>`;
 }
 
 function fetchRegisteredStudentsList() {
@@ -1265,6 +1409,10 @@ function fetchRegisteredStudentsList() {
       if (!data || data.status !== "success") return;
 
       const studentsList = Array.isArray(data.students) ? data.students : [];
+      latestStudentsCache = studentsList;
+
+      const isFree = isFreeRegistrationEnabled(data);
+      applyFinancialVisibility(isFree);
 
       if (data.organizer || data.orgProfile) {
         currentOrg = mergeServerOrgProfile(data.organizer || data.orgProfile, orgCodeKey);
@@ -1273,26 +1421,45 @@ function fetchRegisteredStudentsList() {
           modeSelect.value = normalizeMode(currentOrg.examMode);
         }
         syncUpiInputs(getSavedUpi(orgCodeKey), false);
-        syncPrincipalUi(!!currentOrg.principalApproved);
+        syncPrincipalUi(!!currentOrg.principalApproved, orgCodeKey);
         applyPortalFeeLabels();
       }
 
+      const isResultDeclared = isCoordinatorResultDeclared(data, studentsList);
       syncExamDateUi(currentOrg?.examDate, studentsList);
-      renderRankingTableFromStudents(studentsList);
 
-      if (data.financials) {
+      const totalRegsEl = document.getElementById("fin-total-regs");
+      const cashEl = document.getElementById("fin-cash-held");
+      const onlineEl = document.getElementById("fin-online-collected");
+      const directEl = document.getElementById("fin-direct-comm");
+      const refEl = document.getElementById("fin-ref-comm");
+
+      if (!isFree && data.financials) {
         const adminUpi = data.adminUpiId || portalConfig.adminUpiId || "narmada@upi";
-        const fin = normalizeFinancialsForDisplay(data.financials, !!data.isSettled, orgCodeKey);
+        const fin = normalizeFinancialsForDisplay(
+          data.financials,
+          !!data.isSettled,
+          orgCodeKey,
+          false,
+          studentsList,
+          data
+        );
 
-        const totalRegsEl = document.getElementById("fin-total-regs");
-        if (totalRegsEl) totalRegsEl.textContent = fin.approvedRegistrations;
-        document.getElementById("fin-cash-held").textContent = `₹${fin.cashHeld}`;
-        document.getElementById("fin-online-collected").textContent = `₹${fin.onlineCollected}`;
-        document.getElementById("fin-direct-comm").textContent = `₹${fin.directComm}`;
-        document.getElementById("fin-ref-comm").textContent = `₹${fin.refComm}`;
+        if (totalRegsEl) totalRegsEl.textContent = String(fin.approvedRegistrations);
+        if (cashEl) cashEl.textContent = `₹${fin.cashHeld}`;
+        if (onlineEl) onlineEl.textContent = `₹${fin.onlineCollected}`;
+        if (directEl) directEl.textContent = `₹${fin.directComm}`;
+        if (refEl) refEl.textContent = `₹${fin.refComm}`;
 
         updateSettlementCardDisplay(fin.netPayableToNvms, fin.refComm, fin.isSettled);
         renderDynamicFinancialAction(fin.netPayableToNvms, fin.refComm, fin.isSettled, adminUpi);
+      } else if (isFree) {
+        if (totalRegsEl) totalRegsEl.textContent = String(studentsList.length);
+        if (cashEl) cashEl.textContent = "₹0";
+        if (onlineEl) onlineEl.textContent = "₹0";
+        if (directEl) directEl.textContent = "₹0";
+        if (refEl) refEl.textContent = "₹0";
+        updateSettlementCardDisplay(0, 0, true);
       }
 
       if (!studentsList.length) {
@@ -1305,34 +1472,56 @@ function fetchRegisteredStudentsList() {
       const orgMode = normalizeMode(currentOrg?.examMode);
 
       studentsList.forEach(s => {
-        const isApproved = s.paymentStatus === "Approved" || s.paymentVerified === true;
-        const utrInfo = s.utrNumber
-          ? `<br><code style="color:#facc15; font-size:11px;">UTR: ${escapeHtml(s.utrNumber)}</code>`
-          : "";
+        const isApproved = isFree || s.paymentStatus === "Approved" || s.paymentVerified === true;
+        const utrInfo =
+          !isFree && s.utrNumber
+            ? `<br><code style="color:#facc15; font-size:11px;">UTR: ${escapeHtml(s.utrNumber)}</code>`
+            : "";
 
-        let marksDisplay = `<span style="color:#94a3b8; font-size:11px;">Exam Pending</span>`;
-        if (s.examCompleted || (s.score !== undefined && s.score !== null && s.score !== "")) {
-          const scoreVal = parseFloat(s.score) || 0;
-          const totalVal = getConfiguredTotalMarks(s);
-          const pctVal =
-            s.percentage !== undefined && s.percentage !== null && s.percentage !== ""
-              ? s.percentage
-              : totalVal > 0
-              ? ((scoreVal / totalVal) * 100).toFixed(2)
-              : 0;
-          marksDisplay = `<strong style="color:#4ade80;">${scoreVal}/${totalVal}</strong> <br><span style="color:#38bdf8; font-size:11px;">${escapeHtml(pctVal)}%</span>`;
+        const examDone = isStudentExamCompleted(s);
+        const examWindow = getExamWindowStatus(s);
+        const studentDeclared = isResultDeclared || parseBoolFlag(s?.resultDeclared ?? s?.isResultDeclared, false);
+
+        let marksDisplay = `<span style="color:#94a3b8; font-size:11px;">${escapeHtml(examWindow.label)}</span>`;
+        if (examDone) {
+          if (!studentDeclared) {
+            marksDisplay = `<span style="color:#facc15; font-size:11px; font-weight:700;">Result Pending</span>`;
+          } else {
+            const scoreVal = parseFloat(s.score) || 0;
+            const totalVal = getConfiguredTotalMarks(s);
+            const pctVal =
+              s.percentage !== undefined && s.percentage !== null && s.percentage !== ""
+                ? s.percentage
+                : totalVal > 0
+                ? ((scoreVal / totalVal) * 100).toFixed(2)
+                : 0;
+            marksDisplay = `<strong style="color:#4ade80;">${scoreVal}/${totalVal}</strong> <br><span style="color:#38bdf8; font-size:11px;">${escapeHtml(pctVal)}%</span>`;
+          }
         }
 
         const rawStId = String(s.studentId || s.id || "").trim();
         const rowMode = normalizeMode(s.examMode, orgMode);
         const modeLabel = rowMode ? rowMode.toUpperCase() : "NOT SELECTED";
-        const modeColor = rowMode === "offline" ? "#fbbf24" : rowMode === "online" ? "#38bdf8" : "#f87171";
+        const modeColor =
+          rowMode === "offline" ? "#fbbf24" : rowMode === "online" ? "#38bdf8" : "#f87171";
 
-        let actionCell = `<span style="color:#4ade80; font-weight:bold;">Approved</span>`;
-        if (!isApproved && String(s.paymentMode || "").toLowerCase() === "offline") {
-          actionCell = `<button type="button" onclick="approveStudentCashEntry('${escapeJsSingle(rawStId)}')" style="background:#10b981; color:#fff; padding:5px 10px; font-size:11px; border-radius:4px; border:none; cursor:pointer;">💸 Approve Cash</button>`;
-        } else if (!isApproved) {
-          actionCell = `<span style='color:#f59e0b; font-size:11px;'>Awaiting UTR</span>`;
+        const actions = [];
+        if (!isFree && !isApproved && String(s.paymentMode || "").toLowerCase() === "offline") {
+          actions.push(
+            `<button type="button" onclick="approveStudentEntry('${escapeJsSingle(rawStId)}')" style="background:#10b981; color:#fff; padding:5px 10px; font-size:11px; border-radius:4px; border:none; cursor:pointer;">✅ Approve Entry</button>`
+          );
+        } else if (!isFree && !isApproved) {
+          actions.push(`<span style='color:#f59e0b; font-size:11px;'>Awaiting UTR</span>`);
+        } else if (isApproved) {
+          actions.push(`<span style="color:#4ade80; font-weight:bold; font-size:11px;">Approved</span>`);
+        }
+
+        if (!examDone && rawStId) {
+          actions.push(
+            `<button type="button" onclick="deleteStudentBeforeExam('${escapeJsSingle(rawStId)}', '${escapeJsSingle(s.studentName || "Student")}')" style="background:#dc2626; color:#fff; padding:5px 9px; font-size:11px; border-radius:4px; border:none; cursor:pointer;">🗑️ Delete</button>`
+          );
+        } else if (examDone) {
+          actions.push(`<span style="color:#94a3b8; font-size:11px;">Exam Done (Locked)</span>`);
         }
 
         container.innerHTML += `
@@ -1342,8 +1531,8 @@ function fetchRegisteredStudentsList() {
             <td style="padding:10px;">Class ${escapeHtml(s.studentClass)}</td>
             <td style="padding:10px;"><span style="color:${modeColor}; font-weight:700;">${escapeHtml(modeLabel)}</span></td>
             <td style="padding:10px;">${marksDisplay}</td>
-            <td style="padding:10px;"><span style="color:${isApproved ? "#4ade80" : "#f59e0b"}; font-weight:bold;">${escapeHtml(s.paymentStatus || "Pending")}</span>${utrInfo}</td>
-            <td style="padding:10px;">${actionCell}</td>
+            <td style="padding:10px;"><span style="color:${isApproved ? "#4ade80" : "#f59e0b"}; font-weight:bold;">${escapeHtml(isFree ? "Free Registered" : s.paymentStatus || "Pending")}</span>${utrInfo}</td>
+            <td style="padding:10px;"><div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">${actions.join("")}</div></td>
           </tr>
         `;
       });
@@ -1351,25 +1540,53 @@ function fetchRegisteredStudentsList() {
     .catch(() => {});
 }
 
+window.deleteStudentBeforeExam = function (studentId, studentName = "Student") {
+  if (!studentId || !orgToken) return;
+  const orgCodeKey = getOrgCodeUpper();
+  const ok = confirm(
+    `⚠️ Delete ${studentName} before exam?\nName/class galat ho toh aap dobara register kar sakte hain. Exam ke baad delete allow nahi hai.`
+  );
+  if (!ok) return;
+
+  fetch(`${SERVER_URL}/api/organizer/delete_student`, {
+    method: "POST",
+    headers: getOrgHeaders(true),
+    body: JSON.stringify({ orgCode: orgCodeKey, studentId })
+  })
+    .then(async res => {
+      if (res.status === 401) {
+        handleUnauthorizedSession();
+        return null;
+      }
+      return res.json();
+    })
+    .then(data => {
+      if (!data) return;
+      if (data.status === "success") {
+        alert("✅ Student deleted. You can re-register with correct details.");
+        fetchRegisteredStudentsList();
+      } else {
+        alert("❌ " + (data.message || "Could not delete student (exam may already be completed)."));
+      }
+    })
+    .catch(() => alert("❌ Network error while deleting student."));
+};
+
 function renderDynamicFinancialAction(netPayable, refComm, isSettled, adminUpi) {
+  if (isFreeRegistrationEnabled()) return;
   const actionContainer = document.getElementById("dynamic-financial-action-container");
   if (!actionContainer) return;
 
   const activePayoutInput = document.getElementById("payout-upi-input");
   const activeAmountInput = document.getElementById("payout-amount-input");
-  const userIsTypingPayoutUpi =
-    activePayoutInput && document.activeElement === activePayoutInput;
-  const userIsTypingPayoutAmt =
-    activeAmountInput && document.activeElement === activeAmountInput;
+  const userIsTypingPayoutUpi = activePayoutInput && document.activeElement === activePayoutInput;
+  const userIsTypingPayoutAmt = activeAmountInput && document.activeElement === activeAmountInput;
 
   const preservedPayoutUpi = activePayoutInput
     ? activePayoutInput.value.trim()
     : String(currentOrg?.upiId || currentOrg?.payoutUpi || "").trim();
 
-  const preservedPayoutAmt = activeAmountInput
-    ? activeAmountInput.value
-    : String(refComm || "");
-
+  const preservedPayoutAmt = activeAmountInput ? activeAmountInput.value : String(refComm || "");
   const upiPayLink = buildSafeUpiHref(adminUpi, "NVMSO Central Admin", netPayable);
 
   if (netPayable > 0) {
@@ -1400,18 +1617,13 @@ function renderDynamicFinancialAction(netPayable, refComm, isSettled, adminUpi) 
 
   const savedUpi = String(
     currentOrg?.upiId ||
-    currentOrg?.payoutUpi ||
-    (getOrgCodeUpper() ? localStorage.getItem(`nvmso_org_upi_${getOrgCodeUpper()}`) : "") ||
-    ""
+      currentOrg?.payoutUpi ||
+      (getOrgCodeUpper() ? localStorage.getItem(`nvmso_org_upi_${getOrgCodeUpper()}`) : "") ||
+      ""
   ).trim();
 
-  const displayUpiValue = userIsTypingPayoutUpi
-    ? preservedPayoutUpi
-    : preservedPayoutUpi || savedUpi;
-
-  const displayAmtValue = userIsTypingPayoutAmt
-    ? preservedPayoutAmt
-    : preservedPayoutAmt || String(refComm || "");
+  const displayUpiValue = userIsTypingPayoutUpi ? preservedPayoutUpi : preservedPayoutUpi || savedUpi;
+  const displayAmtValue = userIsTypingPayoutAmt ? preservedPayoutAmt : preservedPayoutAmt || String(refComm || "");
 
   actionContainer.innerHTML = `
     <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
@@ -1446,13 +1658,16 @@ window.submitOrganizerPayoutRequest = function () {
     alert("🔒 Valid coordinator session required! Please login again.");
     return;
   }
+  if (isFreeRegistrationEnabled()) {
+    alert("ℹ️ Free registration mein referral payout available nahi hai.");
+    return;
+  }
 
   const orgCodeKey = getOrgCodeUpper();
   const payoutInput = document.getElementById("payout-upi-input");
   const amtInput = document.getElementById("payout-amount-input");
-  const fallbackRef = Number(
-    (document.getElementById("fin-ref-comm")?.textContent || "0").replace(/[^\d.]/g, "")
-  ) || 0;
+  const fallbackRef =
+    Number((document.getElementById("fin-ref-comm")?.textContent || "0").replace(/[^\d.]/g, "")) || 0;
 
   const enteredUpi = (payoutInput ? payoutInput.value : "").trim();
   const amount = amtInput && amtInput.value !== "" ? Number(amtInput.value) : fallbackRef;
@@ -1471,12 +1686,7 @@ window.submitOrganizerPayoutRequest = function () {
   fetch(`${SERVER_URL}/api/organizer/request_payout`, {
     method: "POST",
     headers: getOrgHeaders(true),
-    body: JSON.stringify({
-      orgCode: orgCodeKey,
-      upiId: enteredUpi,
-      payoutUpi: enteredUpi,
-      amount: amount
-    })
+    body: JSON.stringify({ orgCode: orgCodeKey, upiId: enteredUpi, payoutUpi: enteredUpi, amount })
   })
     .then(async res => {
       if (res.status === 401) {
@@ -1499,9 +1709,7 @@ window.submitOrganizerPayoutRequest = function () {
         alert("❌ " + (data.message || "Could not submit referral payout request."));
       }
     })
-    .catch(() => {
-      alert("❌ Network error while submitting referral payout request.");
-    });
+    .catch(() => alert("❌ Network error while submitting referral payout request."));
 };
 
 window.submitSettlementProof = function (netPayable) {
@@ -1526,11 +1734,7 @@ window.submitSettlementProof = function (netPayable) {
   fetch(`${SERVER_URL}/api/organizer/submit_settlement`, {
     method: "POST",
     headers: getOrgHeaders(true),
-    body: JSON.stringify({
-      orgCode: orgCodeKey,
-      utrNumber: utrNo,
-      amount: amount
-    })
+    body: JSON.stringify({ orgCode: orgCodeKey, utrNumber: utrNo, amount })
   })
     .then(async res => {
       if (res.status === 401) {
@@ -1551,17 +1755,14 @@ window.submitSettlementProof = function (netPayable) {
     .catch(() => alert("❌ Network error while submitting settlement proof."));
 };
 
-window.approveStudentCashEntry = function (studentId) {
+window.approveStudentEntry = function (studentId) {
   if (!studentId || !orgToken) return;
   const orgCodeKey = getOrgCodeUpper();
 
   fetch(`${SERVER_URL}/api/organizer/approve_cash`, {
     method: "POST",
     headers: getOrgHeaders(true),
-    body: JSON.stringify({
-      orgCode: orgCodeKey,
-      studentId: studentId
-    })
+    body: JSON.stringify({ orgCode: orgCodeKey, studentId })
   })
     .then(async res => {
       if (res.status === 401) {
@@ -1572,14 +1773,13 @@ window.approveStudentCashEntry = function (studentId) {
     })
     .then(data => {
       if (!data) return;
-      if (data.status === "success") {
-        fetchRegisteredStudentsList();
-      } else {
-        alert("❌ " + (data.message || "Could not approve cash entry."));
-      }
+      if (data.status === "success") fetchRegisteredStudentsList();
+      else alert("❌ " + (data.message || "Could not approve student entry."));
     })
-    .catch(() => alert("❌ Network error while approving cash entry."));
+    .catch(() => alert("❌ Network error while approving student entry."));
 };
+
+window.approveStudentCashEntry = window.approveStudentEntry;
 
 window.toggleOrganizerChatBox = function () {
   const area = document.getElementById("organizer-chat-collapsible-area");
@@ -1639,18 +1839,13 @@ function fetchOrganizerChatMessages() {
 
       if (latestKey && latestKey !== lastSeenChatMessageKey) {
         if (lastSeenChatMessageKey && latestMsg?.isAdmin) {
-          if (!isChatOpen) {
-            unreadSupportCount += 1;
-          } else {
-            unreadSupportCount = 0;
-          }
+          if (!isChatOpen) unreadSupportCount += 1;
+          else unreadSupportCount = 0;
         }
         lastSeenChatMessageKey = latestKey;
       }
 
-      if (isChatOpen) {
-        unreadSupportCount = 0;
-      }
+      if (isChatOpen) unreadSupportCount = 0;
       updateChatSupportBlinkState();
 
       if (!msgs.length) {
@@ -1662,9 +1857,7 @@ function fetchOrganizerChatMessages() {
         .map(m => {
           const isOutgoing = !m.isAdmin;
           const rowClass = isOutgoing ? "outgoing" : "incoming";
-          const sender = m.isAdmin
-            ? "NVMS Support"
-            : escapeHtml(m.senderName || m.sender || "Coordinator");
+          const sender = m.isAdmin ? "NVMS Support" : escapeHtml(m.senderName || m.sender || "Coordinator");
           const text = escapeHtml(m.text || m.message || "");
           const timeStr = escapeHtml(formatMessageTime(m));
           const safeImg = isSafeMediaUrl(m.imageUrl);
