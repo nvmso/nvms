@@ -217,6 +217,28 @@ def _normalize_iso_date(val) -> str:
         return ""
 
 
+def _ist_today_iso() -> str:
+    return (datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)).date().isoformat()
+
+
+def _is_free_registration(cfg: dict) -> bool:
+    if _parse_bool(cfg.get("isFreeRegistration", cfg.get("freeRegistration", False)), False):
+        return True
+    online_fee = int(cfg.get("onlineFee", 100) or 0)
+    offline_fee = int(cfg.get("offlineFee", 120) or 0)
+    return online_fee <= 0 and offline_fee <= 0
+
+
+def _is_org_result_declared(org_code: str, org_raw: dict, cfg: dict) -> bool:
+    code_key = str(org_code or "").strip().upper()
+    if _parse_bool(org_raw.get("resultDeclared", org_raw.get("isResultDeclared", False)), False):
+        return True
+    declared_list = cfg.get("declaredOrgCodes") or []
+    if code_key and code_key in {str(x).strip().upper() for x in declared_list}:
+        return True
+    return bool(cfg.get("isResultDeclared", False))
+
+
 @app.after_request
 def apply_security_headers(response):
     response.headers["X-Content-Type-Options"] = "nosniff"
@@ -239,19 +261,8 @@ def format_school_name(name_str):
     return " ".join([word.capitalize() for word in name_str.split()])
 
 
-SENIOR_MATHS_SUBJECTS = {
-    "mathematics",
-    "physics",
-    "chemistry",
-    "reasoning",
-}
-
-SENIOR_BIO_SUBJECTS = {
-    "zoology",
-    "botany",
-    "chemistry",
-    "general science",
-}
+SENIOR_MATHS_SUBJECTS = {"mathematics", "physics", "chemistry", "reasoning"}
+SENIOR_BIO_SUBJECTS = {"zoology", "botany", "chemistry", "general science"}
 
 
 def _normalize_subject_name(sub_str: str) -> str:
@@ -429,19 +440,32 @@ def _sanitize_org_profile(org_code: str, od: dict) -> dict:
     clean.pop("pin", None)
     clean["code"] = org_code
     clean["orgCode"] = org_code
-    clean["examMode"] = str(clean.get("examMode") or "online").strip().lower()
-    if clean["examMode"] not in ("online", "offline"):
-        clean["examMode"] = "online"
+    raw_mode = str(clean.get("examMode") or "").strip().lower()
+    clean["examMode"] = raw_mode if raw_mode in ("online", "offline") else ""
     upi_val = str(clean.get("upiId") or clean.get("payoutUpi") or "").strip()
     clean["upiId"] = upi_val
     clean["payoutUpi"] = upi_val
     clean["principalApproved"] = _parse_bool(clean.get("principalApproved", False), False)
     clean["examDate"] = _normalize_iso_date(clean.get("examDate") or clean.get("exam_date") or clean.get("scheduledExamDate") or "")
+    declared = _parse_bool(clean.get("resultDeclared", clean.get("isResultDeclared", False)), False)
+    clean["resultDeclared"] = declared
+    clean["isResultDeclared"] = declared
     return clean
 
 
 def _compute_org_ledger_totals(org_code: str, org_raw: dict, students: list, g_cfg: dict):
     approved = [s for s in students if s.get("paymentStatus") == "Approved" or s.get("paymentVerified") is True]
+    if _is_free_registration(g_cfg):
+        return {
+            "approved": approved,
+            "gross_total": 0,
+            "total_cash_held": 0,
+            "total_online_collected": 0,
+            "total_direct_comm": 0,
+            "total_ref_comm": 0,
+            "referred_organizers_summary": [],
+        }
+
     exam_mode = str(org_raw.get("examMode") or "online").strip().lower()
     if exam_mode not in ("online", "offline"):
         exam_mode = "online"
@@ -485,6 +509,16 @@ def _compute_org_ledger_totals(org_code: str, org_raw: dict, students: list, g_c
             "approvedRegistrations": ref_approved_count,
             "referralCommission": ref_earned,
         })
+
+    # Also count direct student-level referralCode matches if used
+    direct_ref_students = 0
+    for s_doc in db.collection("students").where("referralCode", "==", org_code).stream():
+        sd = s_doc.to_dict() or {}
+        if str(sd.get("orgCode") or "").strip().upper() == org_code:
+            continue
+        if sd.get("paymentStatus") == "Approved" or sd.get("paymentVerified") is True:
+            direct_ref_students += 1
+    total_ref_comm += int(round(direct_ref_students * online_fee * 0.05))
 
     return {
         "approved": approved,
@@ -547,6 +581,7 @@ def get_global_config():
                 config["totalQuestions"] = int(config.get("questionCount", 30) or 30)
             if "examDurationMinutes" not in config:
                 config["examDurationMinutes"] = int(config.get("paperTimeLimit", 30) or 30)
+            config["isFreeRegistration"] = _is_free_registration(config)
             return jsonify({"status": "success", "config": config}), 200
         return jsonify({"status": "error", "message": "Config mapping trace missing!"}), 404
     except Exception as e:
@@ -576,12 +611,18 @@ def update_master_portal_settings():
 
         online_fee = max(0, int(data.get("onlineFee", 100)))
         offline_fee = max(0, int(data.get("offlineFee", 120)))
+        is_free_reg = _parse_bool(data.get("isFreeRegistration", data.get("freeRegistration", False)), False)
+        if is_free_reg:
+            online_fee = 0
+            offline_fee = 0
+
         total_questions = max(1, min(300, int(data.get("totalQuestions", data.get("questionCount", 30)) or 30)))
         exam_duration = max(1, min(360, int(data.get("examDurationMinutes", data.get("paperTimeLimit", 30)) or 30)))
 
         update_payload = {
             "onlineFee": online_fee,
             "offlineFee": offline_fee,
+            "isFreeRegistration": is_free_reg or (online_fee == 0 and offline_fee == 0),
             "totalQuestions": total_questions,
             "questionCount": total_questions,
             "examDurationMinutes": exam_duration,
@@ -595,6 +636,54 @@ def update_master_portal_settings():
 
         db.collection("settings").document("portal_config").set(update_payload, merge=True)
         return jsonify({"status": "success", "message": "Master parameters synced!"}), 200
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+@app.route("/api/admin/declare_result", methods=["POST"])
+def admin_declare_result():
+    if not _require_admin():
+        return jsonify({"status": "unauthorized", "message": "🔒 Admin token required!"}), 401
+    try:
+        _ensure_db()
+        data = _json_body()
+        org_code = str(data.get("orgCode", "")).strip().upper()
+        declared = _parse_bool(data.get("declared", True), True)
+
+        cfg_ref = db.collection("settings").document("portal_config")
+        cfg_snap = cfg_ref.get()
+        cfg_data = cfg_snap.to_dict() if cfg_snap.exists else {}
+        declared_codes = {str(c).strip().upper() for c in (cfg_data.get("declaredOrgCodes") or []) if c}
+
+        updated_students = 0
+        if org_code:
+            db.collection("organizers").document(org_code).set({
+                "resultDeclared": declared,
+                "isResultDeclared": declared,
+                "resultDeclaredAt": firestore.SERVER_TIMESTAMP,
+            }, merge=True)
+            if declared:
+                declared_codes.add(org_code)
+            else:
+                declared_codes.discard(org_code)
+            cfg_ref.set({"declaredOrgCodes": sorted(declared_codes)}, merge=True)
+
+            seen_ids = set()
+            for field in ("orgCode", "schoolCode"):
+                for doc in db.collection("students").where(field, "==", org_code).stream():
+                    if doc.id not in seen_ids:
+                        seen_ids.add(doc.id)
+                        doc.reference.set({"resultDeclared": declared}, merge=True)
+                        updated_students += 1
+        else:
+            cfg_ref.set({"isResultDeclared": declared}, merge=True)
+
+        return jsonify({
+            "status": "success",
+            "orgCode": org_code,
+            "resultDeclared": declared,
+            "updatedStudents": updated_students,
+        }), 200
     except Exception as e:
         return jsonify({"status": "error", "message": str(e)}), 500
 
@@ -619,15 +708,17 @@ def verify_school_code():
 
             config_doc = db.collection("settings").document("portal_config").get()
             g_cfg = config_doc.to_dict() if config_doc.exists else {}
+            is_free = _is_free_registration(g_cfg)
 
             exam_mode = (org_data.get("examMode") or "online").lower()
-            fee = g_cfg.get("offlineFee", 120) if exam_mode == "offline" else g_cfg.get("onlineFee", 100)
+            fee = 0 if is_free else (g_cfg.get("offlineFee", 120) if exam_mode == "offline" else g_cfg.get("onlineFee", 100))
 
             return jsonify({
                 "status": "success",
                 "schoolName": org_data.get("schoolName"),
                 "examMode": exam_mode,
                 "applicableFee": fee,
+                "isFreeRegistration": is_free,
             }), 200
         return jsonify({"status": "invalid", "message": "Organizer School Code Not Found!"}), 200
     except Exception as e:
@@ -655,34 +746,42 @@ def secure_registration():
         father_name = str(data.get("fatherName", "")).strip()
         stream = str(data.get("stream", "")).strip()
         subject = str(data.get("subject", "")).strip()
+        referral_code = str(data.get("referralCode", "")).strip().upper()
         contact_number = "".join(ch for ch in str(data.get("contactNumber", "")) if ch.isdigit())
 
         if not org_code or not roll_num or not student_name or not roll_num.isdigit() or len(contact_number) < 10:
             return jsonify({"status": "error", "message": "Invalid registration fields! Check Roll No and 10-digit Mobile."}), 400
-
-        if payment_mode == "online" and (utr_number == "NOT_PROVIDED" or len(utr_number) < 6):
-            return jsonify({"status": "error", "message": "Valid UTR number is required for online payment!"}), 400
 
         config_doc = db.collection("settings").document("portal_config").get()
         g_cfg = config_doc.to_dict() if config_doc.exists else {}
         if not g_cfg.get("isRegistrationOpen", False):
             return jsonify({"status": "error", "message": "🚫 Registration is currently closed by Central Admin!"}), 403
 
+        is_free = _is_free_registration(g_cfg)
+        if not is_free and payment_mode == "online" and (utr_number == "NOT_PROVIDED" or len(utr_number) < 6):
+            return jsonify({"status": "error", "message": "Valid UTR number is required for online payment!"}), 400
+
         org_doc = db.collection("organizers").document(org_code).get()
         if not org_doc.exists:
             return jsonify({"status": "error", "message": "🚫 Invalid School Organizer Code!"}), 400
-        if not _parse_bool(org_doc.to_dict().get("principalApproved", False), False):
+        org_data = org_doc.to_dict() or {}
+        if not _parse_bool(org_data.get("principalApproved", False), False):
             return jsonify({"status": "locked", "message": "🚫 Principal Permission NOC pending for this school!"}), 403
 
         student_id = f"{org_code}_{roll_num}"
         student_ref = db.collection("students").document(student_id)
-        utr_lock_ref = db.collection("utr_locks").document(utr_number) if payment_mode == "online" else None
+        utr_lock_ref = db.collection("utr_locks").document(utr_number) if (not is_free and payment_mode == "online") else None
 
-        initial_status = "Pending Payment Verification" if payment_mode == "online" else "Pending Organizer Cash Approval"
+        initial_status = (
+            "Approved"
+            if is_free
+            else ("Pending Payment Verification" if payment_mode == "online" else "Pending Organizer Cash Approval")
+        )
         student_payload = {
             "studentId": student_id,
             "orgCode": org_code,
             "schoolCode": org_code,
+            "referralCode": referral_code,
             "rollNumber": roll_num,
             "studentName": student_name,
             "motherName": mother_name,
@@ -691,10 +790,13 @@ def secure_registration():
             "stream": stream,
             "subject": subject or stream,
             "contactNumber": contact_number,
-            "paymentMode": payment_mode,
-            "utrNumber": utr_number if payment_mode == "online" else "CASH_MODE",
+            "examMode": (org_data.get("examMode") or "online").lower(),
+            "examDate": _normalize_iso_date(org_data.get("examDate") or ""),
+            "paymentMode": "free" if is_free else payment_mode,
+            "utrNumber": "FREE_REG" if is_free else (utr_number if payment_mode == "online" else "CASH_MODE"),
             "paymentStatus": initial_status,
-            "paymentVerified": False,
+            "paymentVerified": bool(is_free),
+            "resultDeclared": _is_org_result_declared(org_code, org_data, g_cfg),
             "examCompleted": False,
             "score": 0,
             "percentage": 0,
@@ -758,7 +860,11 @@ def student_login():
             return jsonify({"status": "error", "message": "Student record not found. Check School Code & Roll No."}), 404
 
         s_data = student_doc.to_dict()
-        is_verified = bool(s_data.get("paymentVerified", False) or s_data.get("paymentStatus") == "Approved")
+        cfg_doc = db.collection("settings").document("portal_config").get()
+        g_cfg = cfg_doc.to_dict() if cfg_doc.exists else {}
+        is_free = _is_free_registration(g_cfg)
+
+        is_verified = bool(is_free or s_data.get("paymentVerified", False) or s_data.get("paymentStatus") == "Approved")
         pay_mode = str(s_data.get("paymentMode", "online")).lower()
 
         if not is_verified:
@@ -775,17 +881,23 @@ def student_login():
         if not hmac.compare_digest(input_password, expected_password):
             return jsonify({"status": "error", "message": "Invalid password! Format is Mother's first 2 capital letters + Roll No."}), 401
 
+        org_doc = db.collection("organizers").document(org_code).get()
+        org_d = org_doc.to_dict() if org_doc.exists else {}
+        scheduled_date = _normalize_iso_date(org_d.get("examDate") or s_data.get("examDate") or "")
+        today = _ist_today_iso()
+        if scheduled_date and today != scheduled_date:
+            return jsonify({
+                "status": "error",
+                "message": f"🔒 Exam is scheduled for {scheduled_date}. Today is {today}.",
+            }), 403
+
         if not s_data.get("examStartedAt"):
             student_ref.set({"examStartedAt": int(time.time())}, merge=True)
 
-        org_doc = db.collection("organizers").document(org_code).get()
-        if org_doc.exists:
-            org_d = org_doc.to_dict()
-            s_data["schoolName"] = org_d.get("schoolName", org_code)
-            s_data["examMode"] = (org_d.get("examMode") or "online").lower()
-        else:
-            s_data["schoolName"] = org_code
-            s_data["examMode"] = (s_data.get("examMode") or "online").lower()
+        s_data["schoolName"] = org_d.get("schoolName", org_code) if org_doc.exists else org_code
+        s_data["examMode"] = (org_d.get("examMode") or s_data.get("examMode") or "online").lower()
+        s_data["examDate"] = scheduled_date
+        s_data["resultDeclared"] = _is_org_result_declared(org_code, org_d, g_cfg)
 
         s_data.pop("submittedAnswers", None)
         s_data["id"] = student_doc.id
@@ -814,7 +926,7 @@ def student_get_questions():
             return jsonify({"status": "error", "message": "Student record not found."}), 404
 
         student_data = st_doc.to_dict() or {}
-        is_verified = bool(student_data.get("paymentVerified", False) or student_data.get("paymentStatus") == "Approved")
+        is_verified = bool(_is_free_registration(g_cfg) or student_data.get("paymentVerified", False) or student_data.get("paymentStatus") == "Approved")
         if not is_verified:
             return jsonify({"status": "error", "message": "Payment is not verified yet."}), 403
         if bool(student_data.get("examCompleted", False)):
@@ -877,12 +989,12 @@ def student_submit_exam():
         if s_data.get("examCompleted", False):
             return jsonify({"status": "error", "message": "Exam already submitted earlier!"}), 409
 
-        is_verified = bool(s_data.get("paymentVerified", False) or s_data.get("paymentStatus") == "Approved")
+        config_doc = db.collection("settings").document("portal_config").get()
+        g_cfg = config_doc.to_dict() if config_doc.exists else {}
+        is_verified = bool(_is_free_registration(g_cfg) or s_data.get("paymentVerified", False) or s_data.get("paymentStatus") == "Approved")
         if not is_verified:
             return jsonify({"status": "error", "message": "Payment not verified!"}), 403
 
-        config_doc = db.collection("settings").document("portal_config").get()
-        g_cfg = config_doc.to_dict() if config_doc.exists else {}
         if not bool(g_cfg.get("isExamActive", False)):
             return jsonify({"status": "error", "message": "Exam is not active!"}), 403
 
@@ -990,22 +1102,25 @@ def student_get_result():
         if not org_code or not roll_number or not roll_number.isdigit():
             return jsonify({"status": "error", "message": "Missing or invalid school code / roll number"}), 400
 
-        config_doc = db.collection("settings").document("portal_config").get()
-        g_cfg = config_doc.to_dict() if config_doc.exists else {}
-        if not g_cfg.get("isResultDeclared", False):
-            return jsonify({"status": "error", "message": "Result has not been declared by Central Admin yet!"}), 403
-
         student_id = f"{org_code}_{roll_number}"
         student_doc = db.collection("students").document(student_id).get()
         if not student_doc.exists:
             return jsonify({"status": "error", "message": "Student record not found."}), 404
 
         s_data = student_doc.to_dict() or {}
+        org_doc = db.collection("organizers").document(org_code).get()
+        org_d = org_doc.to_dict() if org_doc.exists else {}
+
+        config_doc = db.collection("settings").document("portal_config").get()
+        g_cfg = config_doc.to_dict() if config_doc.exists else {}
+
+        declared = _is_org_result_declared(org_code, org_d, g_cfg) or _parse_bool(s_data.get("resultDeclared", False), False)
+        if not declared:
+            return jsonify({"status": "error", "message": "Result has not been declared for this school yet!"}), 403
+
         submitted_answers = s_data.get("submittedAnswers") or {}
         s_data.pop("submittedAnswers", None)
-
-        org_doc = db.collection("organizers").document(org_code).get()
-        s_data["schoolName"] = org_doc.to_dict().get("schoolName", org_code) if org_doc.exists else org_code
+        s_data["schoolName"] = org_d.get("schoolName", org_code) if org_doc.exists else org_code
 
         subject_breakdown = s_data.get("subjectBreakdown")
         if not subject_breakdown and isinstance(submitted_answers, dict):
@@ -1030,6 +1145,7 @@ def student_get_result():
             "percentage": s_data.get("percentage", 0),
             "subjectBreakdown": subject_breakdown or [],
             "examCompleted": bool(s_data.get("examCompleted", False)),
+            "resultDeclared": True,
         }
         return jsonify({"status": "success", "result": safe_result}), 200
     except Exception as e:
@@ -1377,10 +1493,11 @@ def organizer_register():
             "password": generate_password_hash(password),
             "pin": generate_password_hash(pin),
             "refCode": ref_code,
-            "examMode": "online",
+            "examMode": "",
             "upiId": "",
             "payoutUpi": "",
             "principalApproved": False,
+            "resultDeclared": False,
             "examDate": "",
             "manualSettled": False,
             "settledCashBase": 0,
@@ -1409,10 +1526,9 @@ def organizer_update_profile():
         update_fields = {}
 
         if "examMode" in data and data.get("examMode") is not None:
-            exam_mode = str(data.get("examMode", "online")).strip().lower()
-            if exam_mode not in ("online", "offline"):
-                exam_mode = "online"
-            update_fields["examMode"] = exam_mode
+            exam_mode = str(data.get("examMode", "")).strip().lower()
+            if exam_mode in ("", "online", "offline"):
+                update_fields["examMode"] = exam_mode
 
         if "principalApproved" in data and data.get("principalApproved") is not None:
             update_fields["principalApproved"] = _parse_bool(data.get("principalApproved"), False)
@@ -1482,6 +1598,15 @@ def organizer_get_students():
         if not org_code:
             return jsonify({"status": "unauthorized", "message": "🔒 Valid coordinator session required!"}), 401
 
+        org_doc = db.collection("organizers").document(org_code).get()
+        org_raw = org_doc.to_dict() if org_doc.exists else {}
+        org_clean = _sanitize_org_profile(org_code, org_raw)
+        cfg_doc = db.collection("settings").document("portal_config").get()
+        g_cfg = cfg_doc.to_dict() if cfg_doc.exists else {}
+
+        is_free = _is_free_registration(g_cfg)
+        org_declared = _is_org_result_declared(org_code, org_raw, g_cfg)
+
         students = []
         seen = set()
         for f in ["orgCode", "schoolCode"]:
@@ -1491,15 +1616,11 @@ def organizer_get_students():
                     sd = doc.to_dict()
                     sd.pop("submittedAnswers", None)
                     sd["id"] = doc.id
+                    sd["studentId"] = sd.get("studentId") or doc.id
+                    sd["resultDeclared"] = org_declared or _parse_bool(sd.get("resultDeclared", False), False)
                     students.append(sd)
 
-        org_doc = db.collection("organizers").document(org_code).get()
-        org_raw = org_doc.to_dict() if org_doc.exists else {}
-        org_clean = _sanitize_org_profile(org_code, org_raw)
-        is_settled = bool(org_raw.get("manualSettled", False))
-        cfg_doc = db.collection("settings").document("portal_config").get()
-        g_cfg = cfg_doc.to_dict() if cfg_doc.exists else {}
-
+        is_settled = True if is_free else bool(org_raw.get("manualSettled", False))
         totals = _compute_org_ledger_totals(org_code, org_raw, students, g_cfg)
 
         settled_cash_base = int(org_raw.get("settledCashBase", 0) or 0) if is_settled else 0
@@ -1507,13 +1628,13 @@ def organizer_get_students():
         settled_direct_base = int(org_raw.get("settledDirectCommBase", 0) or 0) if is_settled else 0
         settled_ref_base = int(org_raw.get("settledRefCommBase", 0) or 0)
 
-        active_cash_held = max(0, totals["total_cash_held"] - settled_cash_base)
-        active_online_collected = max(0, totals["total_online_collected"] - settled_online_base)
-        active_direct_comm = max(0, totals["total_direct_comm"] - settled_direct_base)
-        active_ref_comm = max(0, totals["total_ref_comm"] - settled_ref_base)
+        active_cash_held = 0 if is_free else max(0, totals["total_cash_held"] - settled_cash_base)
+        active_online_collected = 0 if is_free else max(0, totals["total_online_collected"] - settled_online_base)
+        active_direct_comm = 0 if is_free else max(0, totals["total_direct_comm"] - settled_direct_base)
+        active_ref_comm = 0 if is_free else max(0, totals["total_ref_comm"] - settled_ref_base)
         active_total_comm = active_direct_comm + active_ref_comm
 
-        net_payable_to_nvms = max(0, active_cash_held - active_direct_comm)
+        net_payable_to_nvms = 0 if is_free else max(0, active_cash_held - active_direct_comm)
         nvms_owes_organizer = active_ref_comm
 
         return jsonify({
@@ -1521,8 +1642,12 @@ def organizer_get_students():
             "students": students,
             "organizer": org_clean,
             "isSettled": is_settled,
+            "isFreeRegistration": is_free,
+            "onlineFee": 0 if is_free else int(g_cfg.get("onlineFee", 100) or 100),
+            "offlineFee": 0 if is_free else int(g_cfg.get("offlineFee", 120) or 120),
             "adminUpiId": g_cfg.get("adminUpiId", "narmada@upi"),
-            "isResultDeclared": bool(g_cfg.get("isResultDeclared", False)),
+            "isResultDeclared": org_declared,
+            "isOrganizerResultDeclared": org_declared,
             "referredOrganizers": totals["referred_organizers_summary"],
             "financials": {
                 "totalRegistrations": len(students),
@@ -1537,6 +1662,44 @@ def organizer_get_students():
                 "nvmsOwesOrganizer": nvms_owes_organizer,
             },
         }), 200
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+@app.route("/api/organizer/delete_student", methods=["POST"])
+def organizer_delete_student():
+    try:
+        _ensure_db()
+        data = _json_body()
+        student_id = str(data.get("studentId") or "").strip()
+        req_org = str(data.get("orgCode") or "").strip().upper()
+        org_code = _require_organizer(req_org)
+        if not org_code:
+            return jsonify({"status": "unauthorized", "message": "🔒 Valid coordinator session required!"}), 401
+        if not student_id:
+            return jsonify({"status": "error", "message": "Missing student ID"}), 400
+
+        st_ref = db.collection("students").document(student_id)
+        st_doc = st_ref.get()
+        if not st_doc.exists:
+            return jsonify({"status": "error", "message": "Student not found"}), 404
+
+        st_data = st_doc.to_dict() or {}
+        if str(st_data.get("orgCode") or "").strip().upper() != org_code:
+            return jsonify({"status": "unauthorized", "message": "Student does not belong to your school"}), 403
+
+        exam_done = bool(st_data.get("examCompleted", False)) or (
+            st_data.get("score") is not None and str(st_data.get("score")).strip() != "" and float(st_data.get("score") or 0) > 0
+        )
+        if exam_done:
+            return jsonify({"status": "error", "message": "Exam already completed; student cannot be deleted"}), 400
+
+        utr_num = str(st_data.get("utrNumber") or "").strip().upper()
+        if utr_num and utr_num not in ("NOT_PROVIDED", "CASH_MODE", "FREE_REG"):
+            db.collection("utr_locks").document(utr_num).delete()
+
+        st_ref.delete()
+        return jsonify({"status": "success", "message": "Student deleted"}), 200
     except Exception as e:
         return jsonify({"status": "error", "message": str(e)}), 500
 
@@ -1630,6 +1793,11 @@ def organizer_request_payout():
         if not org_code:
             return jsonify({"status": "unauthorized", "message": "🔒 Valid coordinator session required!"}), 401
 
+        cfg_doc = db.collection("settings").document("portal_config").get()
+        g_cfg = cfg_doc.to_dict() if cfg_doc.exists else {}
+        if _is_free_registration(g_cfg):
+            return jsonify({"status": "error", "message": "Payouts disabled during free registration."}), 400
+
         upi_id = str(data.get("upiId") or data.get("payoutUpi") or data.get("upi") or "").strip()
         amount = float(data.get("amount") or 0)
         if "@" not in upi_id or amount <= 0:
@@ -1637,8 +1805,6 @@ def organizer_request_payout():
 
         org_ref = db.collection("organizers").document(org_code)
         org_raw = org_ref.get().to_dict() or {}
-        cfg_doc = db.collection("settings").document("portal_config").get()
-        g_cfg = cfg_doc.to_dict() if cfg_doc.exists else {}
 
         students = []
         seen = set()
