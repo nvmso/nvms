@@ -1,8 +1,5 @@
 @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;700;800;900&display=swap');
 
-/* ==========================================================================
-   NVMSO STUDENT PORTAL - LIGHT THEME & FINAL CERTIFICATE CSS
-   ========================================================================== */
 * {
   box-sizing: border-box;
   font-family: 'Plus Jakarta Sans', sans-serif;
@@ -11,309 +8,539 @@
 }
 
 body {
-  background-color: #f4f7f6;
-  color: #333;
-  padding: 15px;
+  background: #eef2f7;
+  color: #0f172a;
+  padding: 16px;
   min-height: 100vh;
-  -webkit-tap-highlight-color: transparent;
 }
 
 .container {
-  max-width: 850px;
+  max-width: 900px;
   margin: 0 auto;
   background: #ffffff;
-  padding: 20px;
-  border-radius: 12px;
-  box-shadow: 0 4px 15px rgba(0, 0, 0, 0.1);
+  border: 1px solid #cbd5e1;
+  border-radius: 14px;
+  padding: 24px;
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.08);
 }
 
 h1 {
   text-align: center;
-  color: #1e3c72;
-  margin-bottom: 5px;
   font-size: 24px;
+  font-weight: 900;
+  color: #0f172a;
 }
 
 .subtitle {
   text-align: center;
-  color: #d9534f;
-  margin-bottom: 15px;
-  font-weight: bold;
+  color: #475569;
   font-size: 13px;
+  margin-top: 4px;
 }
 
 .status-msg {
   text-align: center;
-  padding: 12px;
+  margin: 14px 0 20px;
+  padding: 10px 14px;
   border-radius: 8px;
-  font-weight: bold;
-  margin-bottom: 20px;
-  font-size: 15px;
-  background: rgba(0, 0, 0, 0.03);
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  color: #0f172a;
+  font-weight: 700;
+  font-size: 13px;
+}
+
+.notice-box {
+  background: #fffbeb;
+  border: 1px solid #f59e0b;
+  padding: 12px 15px;
+  border-radius: 8px;
+  margin-bottom: 14px;
+  color: #92400e;
+  font-size: 13px;
+}
+
+.fee-banner {
+  background: #eff6ff;
+  border: 1px solid #38bdf8;
+  padding: 10px 14px;
+  border-radius: 8px;
+  margin-bottom: 14px;
+  color: #0369a1;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.highlight-text {
+  background: #f1f5f9;
+  border: 1px solid #cbd5e1;
+  color: #0f172a;
+  padding: 10px 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 800;
+  text-align: center;
 }
 
 .form-group {
-  margin-bottom: 15px;
-  text-align: left;
+  margin-bottom: 14px;
+}
+
+.form-group-lg {
+  margin-bottom: 18px;
 }
 
 label {
   display: block;
-  margin-bottom: 5px;
-  font-weight: bold;
-  color: #444;
+  color: #334155;
   font-size: 13px;
+  font-weight: 700;
+  margin-bottom: 6px;
 }
 
 input,
-select,
-textarea {
+select {
   width: 100%;
-  padding: 12px;
-  border: 1px solid #ccc;
-  border-radius: 6px;
-  font-size: 15px;
-  outline: none;
-  background-color: #ffffff;
-  color: #333;
-  transition: border-color 0.2s ease;
+  padding: 11px 12px;
+  background: #ffffff;
+  color: #0f172a;
+  border: 1px solid #94a3b8;
+  border-radius: 8px;
+  font-size: 14px;
 }
 
 input:focus,
-select:focus,
-textarea:focus {
-  border-color: #1e3c72;
+select:focus {
+  outline: 2px solid #0284c7;
+  border-color: #0284c7;
+}
+
+input:disabled {
+  background: #e2e8f0;
+  color: #64748b;
+  cursor: not-allowed;
 }
 
 .grid-2 {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 15px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.school-name-note {
+  display: block;
+  margin-top: 5px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #15803d;
 }
 
 .btn-submit {
   width: 100%;
-  padding: 14px;
-  background: #1e3c72;
-  color: white;
+  padding: 12px 18px;
   border: none;
-  border-radius: 6px;
-  font-weight: bold;
+  border-radius: 8px;
+  background: #0284c7;
+  color: #ffffff;
+  font-weight: 800;
+  font-size: 14px;
   cursor: pointer;
-  margin-top: 10px;
-  font-size: 16px;
-  text-transform: uppercase;
-  transition: background 0.2s ease, transform 0.1s ease;
+  margin-top: 8px;
 }
 
 .btn-submit:hover {
-  background: #162d57;
+  filter: brightness(0.96);
 }
 
-.btn-submit:active {
-  transform: scale(0.99);
+.btn-success { background: #10b981; }
+.btn-info { background: #0284c7; }
+.btn-secondary { background: #64748b; width: 35%; margin-top: 0; }
+.btn-dark { background: #1e293b; color: #ffffff; margin-bottom: 12px; }
+
+.action-row {
+  display: flex;
+  gap: 10px;
+}
+
+.action-row-spaced {
+  margin-top: 14px;
+}
+
+.review-box {
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  padding: 20px;
+  border-radius: 10px;
+  margin-bottom: 15px;
+}
+
+.review-title,
+.auth-title,
+.result-title {
+  text-align: center;
+  font-size: 16px;
+  margin-bottom: 14px;
+  font-weight: 800;
+}
+
+.review-title,
+.auth-title { color: #0369a1; }
+.result-title { color: #b45309; }
+
+.review-content {
+  font-size: 14px;
+  line-height: 1.85;
+  margin-bottom: 18px;
+  background: #ffffff;
+  color: #0f172a;
+  padding: 14px;
+  border-radius: 8px;
+  border: 1px solid #cbd5e1;
+}
+
+.qr-box {
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  padding: 14px;
+  margin-bottom: 12px;
+}
+
+.qr-container {
+  justify-content: center;
+  margin-bottom: 12px;
+}
+
+.utr-label {
+  color: #92400e;
+}
+
+.score-card {
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  border-radius: 12px;
+  padding: 20px;
+}
+
+.auth-card,
+.result-card {
+  text-align: left;
+}
+
+.instructions-box {
+  background: #ffffff;
+  color: #0f172a;
+  padding: 22px;
+  border-radius: 10px;
+  border: 2px solid #f59e0b;
+  margin-bottom: 18px;
+}
+
+.instructions-title {
+  color: #b45309;
+  text-align: center;
+  margin-bottom: 14px;
+  font-size: 19px;
+}
+
+.instructions-body {
+  font-size: 13px;
+  line-height: 1.7;
+  background: #f8fafc;
+  padding: 14px;
+  border-radius: 8px;
+  border: 1px solid #cbd5e1;
+  margin-bottom: 16px;
+  color: #1e293b;
+}
+
+.agree-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.agree-checkbox {
+  width: 20px;
+  height: 20px;
+  cursor: pointer;
+}
+
+.agree-label {
+  margin-bottom: 0;
+  color: #0f172a;
+  cursor: pointer;
+}
+
+.exam-topbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  padding: 12px;
+  border-radius: 8px;
+  margin-bottom: 14px;
+}
+
+.exam-timer { color: #b45309; font-weight: 800; }
+.exam-qcount { color: #15803d; font-weight: 800; }
+.exam-student { color: #0369a1; font-weight: 700; }
+
+.photo-preview-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.photo-preview-img {
+  width: 68px;
+  height: 80px;
+  object-fit: cover;
+  border-radius: 6px;
+  border: 1px solid #0284c7;
+}
+
+.photo-ready-text {
+  font-size: 12px;
+  color: #15803d;
+  font-weight: 700;
+}
+
+.scorecard-box {
+  margin-top: 22px;
+}
+
+/* Official Certificate / Marks Statement */
+#official-scorecard-sheet {
+  position: relative;
+  background: #ffffff;
+  color: #0f172a;
+  border: 2.5px solid #1e3a5f;
+  border-radius: 14px;
+  padding: 26px 24px 24px;
+  min-height: 760px;
+  display: flex;
+  flex-direction: column;
+  font-family: Arial, sans-serif;
+  overflow: hidden;
+}
+
+.cert-watermark-wrap {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.cert-watermark-img {
+  width: 62%;
+  max-width: 450px;
+  opacity: 0.16;
+  object-fit: contain;
+  user-select: none;
+  transform: translateY(10px);
+}
+
+.cert-foreground {
+  position: relative;
+  z-index: 2;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  background: transparent;
+}
+
+.cert-header {
+  text-align: center;
+  border-bottom: 2px solid #1e3a5f;
+  padding-bottom: 10px;
+  margin-bottom: 16px;
+}
+
+.cert-title {
+  font-size: 19px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  color: #0f172a;
+}
+
+.cert-subtitle {
+  font-size: 12px;
+  font-weight: 700;
+  color: #334155;
+  margin-top: 4px;
+}
+
+.cert-candidate-grid {
+  display: flex;
+  gap: 12px;
+  align-items: stretch;
+  margin-bottom: 16px;
+}
+
+.cert-candidate-table-wrap {
+  flex: 1;
+  min-width: 0;
+}
+
+.cert-photo-box {
+  width: 108px;
+  min-width: 108px;
+  height: 124px;
+  border: 1.5px solid #475569;
+  border-radius: 6px;
+  background: rgba(248, 250, 252, 0.92);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  flex-shrink: 0;
+  text-align: center;
+  font-size: 10px;
+  color: #64748b;
+  font-weight: 700;
+  padding: 4px;
+}
+
+.cert-photo-box img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.cert-section-heading {
+  font-size: 12px;
+  font-weight: 800;
+  text-transform: uppercase;
+  margin-bottom: 8px;
+  color: #0f172a;
+}
+
+.cert-table-wrap {
+  overflow-x: auto;
+  margin-bottom: 16px;
+}
+
+#scorecard-subject-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+  text-align: center;
+  background: transparent;
+}
+
+#scorecard-subject-table th {
+  border: 1px solid #1e3a5f;
+  padding: 9px 7px;
+  background: rgba(241, 245, 249, 0.92);
+  color: #0f172a;
+  font-weight: 800;
+}
+
+#scorecard-subject-table td {
+  border: 1px solid #1e3a5f;
+  padding: 9px 7px;
+  color: #0f172a;
+  background: rgba(255, 255, 255, 0.55);
+}
+
+#scorecard-subject-table .col-left {
+  text-align: left;
+}
+
+.cert-summary-box {
+  border: 1.5px solid #1e3a5f;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.72);
+  padding: 13px 15px;
+  margin-bottom: 16px;
+}
+
+.cert-declaration-date {
+  font-size: 12px;
+  color: #0f172a;
+  font-weight: 600;
+  margin-bottom: 12px;
+}
+
+.cert-appreciation {
+  font-size: 12.5px;
+  font-style: italic;
+  font-weight: 700;
+  color: #0f172a;
+  text-align: center;
+  line-height: 1.55;
+  margin: 14px 0 28px;
+  padding: 0 14px;
+}
+
+.cert-signatures {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 28px;
+  margin-top: auto;
+  padding-top: 34px;
+}
+
+.cert-sig-col {
+  width: 42%;
+  text-align: center;
+}
+
+.cert-sig-line {
+  border-top: 1.5px solid #334155;
+  padding-top: 6px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #0f172a;
 }
 
 .hidden {
   display: none !important;
 }
 
-.highlight-text {
-  display: block;
-  margin-top: 8px;
-  padding: 12px;
-  background: linear-gradient(135deg, #1e3c72 0%, #2a5298 100%);
-  color: #ffffff;
-  font-size: 15px;
-  font-weight: bold;
-  border-radius: 8px;
-  text-align: center;
+@media (max-width: 640px) {
+  .grid-2 { grid-template-columns: 1fr; }
+  .cert-candidate-grid {
+    flex-direction: column-reverse;
+    align-items: center;
+  }
+  .cert-candidate-table-wrap { width: 100%; }
+  #official-scorecard-sheet { min-height: 680px; padding: 20px 16px; }
+  .cert-signatures { padding-top: 26px; }
 }
 
-.qr-box {
-  text-align: center;
-  padding: 15px;
-  border: 2px dashed #0275d8;
-  border-radius: 8px;
-  background: #f8f9fa;
-  margin: 10px 0;
-}
-
-.score-card {
-  background: #0f172a;
-  color: white;
-  padding: 25px;
-  border-radius: 8px;
-  margin: 15px 0;
-  text-align: center;
-}
-
-#official-scorecard-sheet {
-  background: #ffffff;
-  color: #0f172a;
-  border: 2px solid #0f172a;
-  border-radius: 8px;
-  padding: 18px;
-}
-
-/* ==========================================================================
-   🏆 CERTIFICATE CONTAINER & IMAGE STYLING (BULLETPROOF NO-CUT FIX)
-   ========================================================================== */
-.certificate-wrapper {
-  position: relative;
-  width: 100%;
-  max-width: 900px;
-  margin: 15px auto;
-  border-radius: 8px;
-  overflow: hidden;
-  box-shadow: 0 5px 20px rgba(0, 0, 0, 0.3);
-  background: #000000;
-}
-
-.cert-img {
-  width: 100%;
-  height: auto;
-  display: block;
-}
-
-.cert-text-overlay {
-  position: absolute;
-  top: 48%;
-  left: 52%;
-  transform: translate(-50%, -50%);
-  width: 70%;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  text-align: center;
-  z-index: 5;
-  pointer-events: none;
-}
-
-.cert-student-name {
-  font-family: 'Georgia', serif;
-  font-style: italic;
-  font-size: min(6.5vw, 40px);
-  font-weight: 700;
-  color: #e2b76c;
-  margin: 0 0 6px 0;
-  text-transform: capitalize;
-  line-height: 1.2;
-}
-
-.cert-student-class {
-  font-family: 'Georgia', serif;
-  font-size: clamp(13px, 2.1vw, 18px);
-  font-weight: 600;
-  color: #f3f4f6;
-  margin: 0 0 5px 0;
-}
-
-.cert-school-name {
-  font-family: 'Georgia', serif;
-  font-size: clamp(12px, 1.9vw, 16px);
-  font-weight: 700;
-  color: #facc15;
-  margin: 0;
-  text-transform: uppercase;
-}
-
-/* Download / Print Button */
-.cert-download-btn {
-  background: #e2b76c;
-  color: #000;
-  width: auto;
-  padding: 12px 28px;
-  margin: 20px auto;
-  display: block;
-  font-weight: bold;
-  cursor: pointer;
-  border: none;
-  border-radius: 6px;
-  font-size: 16px;
-  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.3);
-}
-
-.cert-download-btn:hover {
-  background: #facc15;
-}
-
-/* ==========================================================================
-   🖨️ PERFECT PRINT CONFIG (SCORECARD & CERTIFICATE PRINT SUPPORT)
-   ========================================================================== */
 @media print {
-  @page {
-    size: A4 portrait;
-    margin: 12mm;
-  }
-
-  html,
-  body {
-    width: 100% !important;
-    margin: 0 !important;
-    padding: 0 !important;
-    background-color: #ffffff !important;
-    color: #0f172a !important;
-  }
-
-  body * {
-    visibility: hidden !important;
-  }
-
+  body * { visibility: hidden !important; }
   #official-scorecard-sheet,
-  #official-scorecard-sheet *,
-  .certificate-wrapper,
-  .certificate-wrapper * {
-    visibility: visible !important;
-  }
-
+  #official-scorecard-sheet * { visibility: visible !important; }
   #official-scorecard-sheet {
-    position: relative !important;
+    position: fixed !important;
+    inset: 0 !important;
     width: 100% !important;
-    margin: 0 auto !important;
-    border: 2px solid #0f172a !important;
-    box-shadow: none !important;
+    height: 100% !important;
+    min-height: 100% !important;
+    border-radius: 10px !important;
+    margin: 0 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
-
-  .certificate-wrapper {
-    position: relative !important;
-    width: 100% !important;
-    height: auto !important;
-    margin: 16px auto 0 auto !important;
-    box-shadow: none !important;
+  .cert-watermark-wrap {
+    z-index: 1 !important;
   }
-
-  .cert-img {
-    width: 100% !important;
-    height: auto !important;
-    object-fit: contain !important;
+  .cert-watermark-img {
+    opacity: 0.16 !important;
   }
-
-  .no-print,
-  .cert-download-btn,
-  .btn-submit {
-    display: none !important;
-  }
-}
-
-@media (max-width: 600px) {
-  body {
-    padding: 10px;
-  }
-  .container {
-    padding: 15px;
-  }
-  .score-card {
-    padding: 15px;
-  }
-  #official-scorecard-sheet {
-    padding: 12px;
-  }
-  h1 {
-    font-size: 20px;
-  }
-  .grid-2 {
-    grid-template-columns: 1fr;
-    gap: 10px;
-  }
+  .no-print { display: none !important; }
 }
